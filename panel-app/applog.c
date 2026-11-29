@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "applog.h"
+#include "clock.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -8,14 +9,9 @@
 #include <string.h>
 #include <strings.h>
 #include <sys/stat.h>
-#include <time.h>
 #include <unistd.h>
 
-static int64_t mono_ms(void) {
-    struct timespec t;
-    clock_gettime(CLOCK_MONOTONIC, &t);
-    return (int64_t)t.tv_sec * 1000 + t.tv_nsec / 1000000;
-}
+static int64_t mono_ms(void) { return panel_mono_ms(); }
 
 static void write_all(int fd, const char *buf, size_t len) {
     while (len > 0) {

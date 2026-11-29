@@ -251,7 +251,13 @@ var LANGS = {
     'PS4Mount is still installed or active in GoldHEN AutoRun: automatic game registration is paused.':
       'PS4Mount sigue instalado o activo en AutoRun de GoldHEN: el registro automático de juegos está en pausa.',
     'Remove PS4Mount or disable it in payloads.ini before continuing so your shared library is not registered twice. Lodestar never deletes PS4Mount files.':
-      'Quita PS4Mount o desactívalo en payloads.ini antes de continuar para no registrar dos veces tu biblioteca compartida. Lodestar nunca borra archivos de PS4Mount.'
+      'Quita PS4Mount o desactívalo en payloads.ini antes de continuar para no registrar dos veces tu biblioteca compartida. Lodestar nunca borra archivos de PS4Mount.',
+    '{0} is installed on this console: do you want to switch to Lodestar?':
+      'Hemos detectado {0} en tu consola: ¿quieres dejar de usarlo y pasar a Lodestar?',
+    'Automatic game registration is paused until you confirm. You do not need to delete {0} now (just avoid running both at once). Lodestar never deletes {0} files.':
+      'El registro automático está en pausa hasta que confirmes. No hace falta borrar {0} ahora (solo evita abrir los dos a la vez). Lodestar nunca borra archivos de {0}.',
+    'Use Lodestar': 'Usar Lodestar',
+    'Switching to Lodestar…': 'Activando Lodestar…'
   }
 };
 var LANG = 'en';

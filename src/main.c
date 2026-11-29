@@ -144,6 +144,7 @@ typedef struct {
     int klog;          /* the console's kernel log is read (game start/stop); off leaves it to
                         * another payload (AnyPad needs it to identify its virtual pad) */
     int autorun;       /* the .bin is listed in GoldHEN's payloads.ini: it starts with the console */
+    int coexist_ack;   /* user confirmed switching to Lodestar while PS4Mount is installed without AutoRun */
 } config_t;
 
 #define MAX_RESTORE_BATCH 10
@@ -152,7 +153,7 @@ typedef struct {
  * moved until the user puts it there (the drive root, "", is still a choice). */
 #define DEFAULT_SCAN_PATH "Lodestar"
 
-static config_t g_cfg = {1, 5, 1, DLC_EXTERNAL, {DEFAULT_SCAN_PATH}, 1, 5, 1, 1, -1, 1, 1, 0};
+static config_t g_cfg = {1, 5, 1, DLC_EXTERNAL, {DEFAULT_SCAN_PATH}, 1, 5, 1, 1, -1, 1, 1, 0, 0};
 
 /* WEBAPI-5: the whole config is main-loop state, but links callbacks need these few
  * fields from their own threads. Keep the mutex confined to copying a scalar/path; scans and
@@ -431,10 +432,17 @@ static void coexist_snapshot(coexist_state_t *out) {
     }
 }
 
+static int cfg_coexist_ack(void) {
+    pthread_mutex_lock(&g_cfg_mu);
+    int v = g_cfg.coexist_ack;
+    pthread_mutex_unlock(&g_cfg_mu);
+    return v;
+}
+
 static int auto_register_blocked(void) {
     coexist_state_t s;
     coexist_snapshot(&s);
-    return coexist_block_auto_register(&s);
+    return coexist_block_auto_register_ack(&s, cfg_coexist_ack());
 }
 
 static void coexist_warn_once(void) {
@@ -445,18 +453,18 @@ static void coexist_warn_once(void) {
     if (fire) {
         notify_kind(
             NOTIFY_WARN, "%s",
-            TR("PS4Mount is installed or in AutoRun: automatic game registration is paused so the shared library is "
-               "not registered twice. Remove PS4Mount or disable it in AutoRun.",
-               "PS4Mount está instalado o en AutoRun: el registro automático de juegos está en pausa para no registrar "
-               "dos veces la biblioteca compartida. Quita PS4Mount o desactívalo en AutoRun."));
+            TR("PS4Mount is installed or in AutoRun: automatic game registration is paused. Open Lodestar to switch "
+               "to it, or disable PS4Mount in AutoRun.",
+               "PS4Mount está instalado o en AutoRun: el registro automático está en pausa. Abre Lodestar para "
+               "pasarte a él, o desactiva PS4Mount en AutoRun."));
     }
 }
 
 static void coexist_json(buf_t *out) {
     coexist_state_t s;
     coexist_snapshot(&s);
-    char js[256];
-    size_t n = coexist_format_json(&s, js, sizeof(js));
+    char js[320];
+    size_t n = coexist_format_json_ack(&s, cfg_coexist_ack(), js, sizeof(js));
     if (n) {
         buf_printf(out, "\"coexist\":");
         buf_put(out, js, n);
@@ -6857,7 +6865,7 @@ static int config_save(void) {
     buf_printf(&b, "ver=3\nbatch=%d\nbatch_size=%d\ndlc=%d\ndlc_mode=%s\ndlc_big=%d\nrestore_batch=%d\ninternal=%d\norganize=%d\nlang=%s\n",
                g_cfg.batch, g_cfg.batch_size, g_cfg.dlc, dlc_mode_name(g_cfg.dlc_mode), g_cfg.dlc_big, g_cfg.restore_batch,
                g_cfg.internal, g_cfg.organize, g_cfg.lang >= 0 ? lang_tag(g_cfg.lang) : "auto");
-    buf_printf(&b, "klog=%d\nautorun=%d\n", g_cfg.klog, g_cfg.autorun);
+    buf_printf(&b, "klog=%d\nautorun=%d\ncoexist_ack=%d\n", g_cfg.klog, g_cfg.autorun, g_cfg.coexist_ack);
     for (int i = 0; i < g_cfg.npaths; i++)
         buf_printf(&b, "path=%s\n", g_cfg.paths[i]);
     int rc = (!b.data || !b.len || write_file(CONFIG_PATH, b.data, b.len, 0666)) ? -1 : 0;
@@ -6908,6 +6916,8 @@ static void config_load(void) {
             c.klog = atoi(line + 5) != 0;
         else if (!strncmp(line, "autorun=", 8))
             c.autorun = atoi(line + 8) != 0;
+        else if (!strncmp(line, "coexist_ack=", 12))
+            c.coexist_ack = atoi(line + 12) != 0;
         else if (!strncmp(line, "lang=", 5))
             c.lang = lang_from_tag(line + 5);
         else if (!strncmp(line, "path=", 5) && c.npaths < MAX_SCAN_PATHS &&
@@ -6956,12 +6966,12 @@ void app_config_json(buf_t *out) {
     buf_printf(out,
                "{\"batch\":%s,\"batch_size\":%d,\"dlc\":%s,\"dlc_mode\":\"%s\",\"dlc_big\":%s,\"internal\":%s,\"organize\":%s,"
                "\"restore_batch\":%d,\"max_restore_batch\":%d,"
-               "\"lang\":\"%s\",\"ui_lang\":\"%s\",\"klog\":%s,\"autorun\":%s,\"autorun_ok\":%s,\"autorun_path\":",
+               "\"lang\":\"%s\",\"ui_lang\":\"%s\",\"klog\":%s,\"autorun\":%s,\"coexist_ack\":%s,\"autorun_ok\":%s,\"autorun_path\":",
                c.batch ? "true" : "false", c.batch_size, c.dlc ? "true" : "false",
                dlc_mode_name(c.dlc_mode), c.dlc_big ? "true" : "false", c.internal ? "true" : "false",
                c.organize ? "true" : "false", c.restore_batch, MAX_RESTORE_BATCH,
                c.lang >= 0 ? lang_tag(c.lang) : "auto", lang_tag(lang_current()), c.klog ? "true" : "false",
-               c.autorun ? "true" : "false", pf ? "true" : "false");
+               c.autorun ? "true" : "false", c.coexist_ack ? "true" : "false", pf ? "true" : "false");
     json_str(out, pf ? pf : "");
     buf_printf(out, ",\"paths\":[");
     for (int i = 0; i < c.npaths; i++) {
@@ -7029,6 +7039,8 @@ int app_config_set(const char *body, char *msg, size_t cap) {
                 c.autorun = atoi(value) != 0;
             else if (k == 4 && !strncmp(p, "lang", 4))
                 c.lang = lang_from_tag(value); /* "auto" and anything else: the console's */
+            else if (k == 11 && !strncmp(p, "coexist_ack", 11))
+                c.coexist_ack = atoi(value) != 0;
             else if (k == 13 && !strncmp(p, "restore_batch", 13)) {
                 char *end;
                 long v = strtol(value, &end, 10);

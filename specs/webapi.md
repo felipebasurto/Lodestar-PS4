@@ -151,8 +151,10 @@ is static apart from those versioned constants, uses no application locks and is
 `endpoints`. `db_corrupt`, `db_corrupt_reason` and `coexist` are also included in `GET /api/games` so panels
 can show explicit corruption and PS4Mount coexistence warnings without extra requests; all three are copied
 from synchronized snapshots and never touch the catalog or system database writes. `coexist` reports read-only
-booleans `ps4mount_installed`, `ps4mount_autorun`, `ps4mount_state`, `auto_register_blocked` and a short
-`reasons` array (P4N-32). `activity` has the same fields and meaning as the `activity` object of
+booleans `ps4mount_installed`, `ps4mount_autorun`, `ps4mount_state`, `coexist_ack`, `can_ack`,
+`auto_register_blocked`, the detected manager name `detected` (`"PS4Mount"` or `""`), and a short
+`reasons` array (P4N-32). `POST /api/config` accepts `coexist_ack=0|1` to persist the explicit user
+transition choice when PS4Mount is installed without AutoRun. `activity` has the same fields and meaning as the `activity` object of
 `GET /api/games`, including `dlc_pending`, but `/api/status` must not enumerate the library
 or copy the game list. `queues.web_owner_pending`, `queues.web_write_pending` and
 `queues.web_write_active` are read through the web server's synchronized counters. Status is

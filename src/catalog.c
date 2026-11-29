@@ -169,13 +169,6 @@ int catalog_walk(catalog_t *c, const char *root, cat_skip_fn skip, cat_skip_dir_
 #define PKG_MAGIC 0x7f434e54u
 #define PKG_SIZE_AT 0x430
 
-static uint64_t be64_at(const uint8_t *b) {
-    uint64_t v = 0;
-    for (int i = 0; i < 8; i++)
-        v = v << 8 | b[i];
-    return v;
-}
-
 /* 1 when the file is a PS4 pkg shorter than its header says (or too short to have a header);
  * full gets the expected size, 0 when unknown. */
 static int is_short(const char *path, uint64_t size, uint64_t *full) {
@@ -196,7 +189,7 @@ static int is_short(const char *path, uint64_t size, uint64_t *full) {
         return 1;
     if ((size_t)n < sizeof(h))
         return 1;
-    *full = be64_at(h + PKG_SIZE_AT);
+    *full = pkg_declared_size(h, sizeof(h));
     return *full > size;
 }
 

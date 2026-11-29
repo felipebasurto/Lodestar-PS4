@@ -38,3 +38,15 @@ from it. The full header is not retained for every open pkg. The content-type by
 classification is distilled explicitly during the parse.
 Check: test (memory ownership and external file format). Test: `test/unit.c` › `test_pkg_reader`.
 Source: rewrite memory audit 2026-11-25.
+
+### PKG-5: license-only add-ons (`0x1c`) derive declared size from the CNT body bounds when `0x430` is zero
+Official PS4 CNT packages without a PFS image — specifically license-only add-ons (`content_type == 0x1c`) —
+legitimately leave the PFS header block (`0x410` `pfs_offset`, `0x418` `pfs_size`, `0x430` `pkg_size`) at zero
+and record their total container size in the standard CNT header (`0x20` `body_offset` + `0x28` `body_size`).
+When `0x430` is zero on a `0x1c` package with `pfs_offset == 0` and `pfs_size == 0`, `pkg_declared_size` derives
+`body_offset + body_size` after checking `body_offset >= 0x2000`, `body_size > 0`, and no `uint64_t` overflow.
+Both `pkg_open` and `catalog.c` (`is_short`) use the same rule. Non-`0x1c` packages with `0x430 == 0` and
+packages where both `0x430` and the CNT body bounds are zero remain rejected as damaged (PKG-3).
+Check: test (external file format; real regression on BO1/BO2 `0x1c` unlockers).
+Tests: `test/unit.c` › `test_pkg_reader`, `test/catalog_test.c`.
+Source: hardware DLC header inspection (`CODBO2SEASONPASS`, `CODBO2CSMTICPACK`), 2026-11-29.

@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "app.h"
 #include "applog.h"
+#include "clock.h"
 #include "render.h"
 
 #include <orbis/ImeDialog.h>
@@ -58,9 +59,7 @@ static int64_t clock_ms(void) {
 #ifdef PANEL_HOST_TEST
     return panel_host_clock_ms();
 #else
-    struct timespec t;
-    clock_gettime(CLOCK_MONOTONIC, &t);
-    return (int64_t)t.tv_sec * 1000 + t.tv_nsec / 1000000;
+    return panel_mono_ms();
 #endif
 }
 
@@ -74,6 +73,8 @@ static panel_result ps4_perform(void *ctx, const panel_request *req, const int *
     case TASK_LOAD:
         res = api_request_ex("/api/games", NULL, 24 * 1024 * 1024, 12000, stop);
         r.http_status = res.status;
+        r.err_stage = res.err_stage;
+        r.err_no = res.err_no;
         r.catalog = calloc(1, sizeof(*r.catalog));
         r.ok = r.catalog && !api_library(&res, r.catalog);
         if (!r.ok) {
@@ -81,30 +82,43 @@ static panel_result ps4_perform(void *ctx, const panel_request *req, const int *
             r.catalog = NULL;
         }
         break;
-    case TASK_STATUS:
+    case TASK_STATUS: {
         res = api_request_ex("/api/status", NULL, 65536, 2000, stop);
         r.http_status = res.status;
-        r.ok = api_scan_active(&res);
+        r.err_stage = res.err_stage;
+        r.err_no = res.err_no;
+        int st_rc = api_status(&res, &r.activity, &r.coexist, &r.db_corrupt,
+                               r.db_corrupt_reason, sizeof(r.db_corrupt_reason));
+        r.ok = st_rc == 0 ? (r.activity.busy ? 1 : 0) : -1;
         break;
+    }
     case TASK_CONFIG:
         res = api_request_ex("/api/config", NULL, 65536, 5000, stop);
         r.http_status = res.status;
+        r.err_stage = res.err_stage;
+        r.err_no = res.err_no;
         r.ok = !api_settings(&res, &r.config);
         break;
     case TASK_LINKS:
         res = api_request_ex("/api/links", NULL, 65536, 3000, stop);
         r.http_status = res.status;
+        r.err_stage = res.err_stage;
+        r.err_no = res.err_no;
         r.ok = !api_downloads(&res, &r.links);
         break;
     case TASK_DESTS:
         res = api_request_ex("/api/dests", NULL, 65536, 3000, stop);
         r.http_status = res.status;
+        r.err_stage = res.err_stage;
+        r.err_no = res.err_no;
         r.ok = !api_destinations(&res, &r.dests);
         break;
     case TASK_ART:
         memcpy(r.cover.id, req->id, sizeof(req->id));
         res = api_request_ex(req->path, NULL, 8 * 1024 * 1024, 2200, stop);
         r.http_status = res.status;
+        r.err_stage = res.err_stage;
+        r.err_no = res.err_no;
         if (res.status == 200) {
             r.cover.pixels = decode_art_ex(res.body, res.size, &r.cover.accent,
                                            &r.cover.thumb64, &r.cover.opaque);
@@ -117,6 +131,8 @@ static panel_result ps4_perform(void *ctx, const panel_request *req, const int *
     case TASK_CHANGE:
         res = api_request_ex(req->path, req->form, 65536, 12000, stop);
         r.http_status = res.status;
+        r.err_stage = res.err_stage;
+        r.err_no = res.err_no;
         r.ok = !api_result(&res, r.message, sizeof(r.message));
         break;
     case TASK_ADDR: {

@@ -163,13 +163,36 @@ Source: PS4 rc.3 performance report (slow L2 wheel and UI caused by full-frame r
 FreeType rasterization and alpha-blending reads on write-combining direct memory) (2026-11-27);
 owner menu smoothness pass (2026-11-27).
 
-### PANEL-13: web panels warn when PS4Mount coexistence holds automatic registration
+### PANEL-13: web panels and the native PS4 app warn and offer a transition when PS4Mount coexistence holds registration
 
-When `GET /api/games` reports `coexist.auto_register_blocked: true`, both the modern panel (`web/index.html`)
-and the legacy panel (`web/legacy.html`) show a prominent Spanish/English warning banner explaining that
-PS4Mount is still installed or active in GoldHEN AutoRun, that automatic registration is paused so the
-shared library is not re-registered twice, and that the user should remove PS4Mount or disable it in
-AutoRun before continuing (Lodestar never deletes PS4Mount's files). When `coexist.auto_register_blocked`
-is false or absent, the banner stays hidden.
-Check: test (`test/web/panel.test.js` in both modern and legacy panels, English and Spanish).
-Source: environment coexistence hazard review (`hazards/environment`), 2026-11-27.
+When `GET /api/games` or `GET /api/status` reports `coexist.auto_register_blocked: true`, the modern web panel
+(`web/index.html`), the legacy web panel (`web/legacy.html`) and the native PS4 app (`LODS00001`) show a
+prominent Spanish/English warning naming the detected manager (e.g. `PS4Mount`). When `coexist.can_ack` is true
+(PS4Mount is installed without GoldHEN AutoRun), they explain that PS4Mount does not need to be deleted right
+away (only avoid running both at once) and offer a direct **Use Lodestar / Usar Lodestar** confirmation action
+that submits `POST /api/config` with `coexist_ack=1` (Lodestar still never deletes PS4Mount's files). When
+`coexist.ps4mount_autorun` is true, no bypass action is shown and the user is instructed to disable PS4Mount in
+GoldHEN AutoRun / `payloads.ini`. When `coexist.auto_register_blocked` is false or absent, the banner/prompt
+stays hidden.
+Check: test (`test/web/panel.test.js` in both modern and legacy panels, English and Spanish; `test/panel_app_test.c`
+for the native app prompt and confirm action).
+Source: environment coexistence hazard review (`hazards/environment`), 2026-11-27; owner UX transition request, 2026-11-29.
+
+### PANEL-14: the native PS4 app uses the real PS4 monotonic clock, sandbox-safe TCP, and shows live registration progress
+
+1. **Monotonic clock on PS4:** OpenOrbis headers define `CLOCK_MONOTONIC` as `1` (Linux), which maps to FreeBSD
+   `CLOCK_VIRTUAL` (process CPU time) on the PS4 kernel and freezes cooldowns/timers while the loop sleeps.
+   On PS4 builds (`PANEL_PS4`), `panel-app` reads monotonic milliseconds from `sceKernelGetProcessTime() / 1000`
+   through `panel-app/clock.h` instead of calling `clock_gettime(CLOCK_MONOTONIC, ...)`.
+2. **Sandbox-safe loopback HTTP:** Retail PS4 apps may reject `fcntl(fd, F_GETFL, ...)` or `fcntl(fd, F_SETFL, ...)`
+   on sockets. `panel-app/api.c` enables nonblocking mode through a PS4-compatible fallback chain (`SO_NBIO` on PS4,
+   `FIONBIO`, `fcntl` get+set, direct `fcntl` set), installs bounded socket timeouts, proceeds to `connect()` even if
+   nonblocking configuration is unavailable, and records the failing stage and `errno` for diagnostic logging.
+3. **Live registration/scan progress:** `panel-app` parses the `activity` object (`busy`, `phase`, `drive`, `title`,
+   `done`, `total`, `group`, `groups`) from `/api/games` and `/api/status`, polls `/api/status` every second while
+   activity is busy, displays the live group/count/title progress bar in the library view, and reloads `/api/games`
+   as soon as activity finishes. It also surfaces `db_corrupt` warnings alongside the web panels.
+Check: test (`test/policy.sh` forbids direct `clock_gettime(CLOCK_MONOTONIC` in `panel-app/*.c` and requires
+`-DPANEL_PS4` in `panel-app/build.sh`; `test/panel_api_test.c` covers activity/coexist parsing and socket fallback;
+`test/panel_app_test.c` and `test/panel_render_test.c` cover live progress polling/rendering and double-buffered exactness).
+Source: real PS4 `v3.1.0-rc.4` hardware test and `panel-app.log` diagnosis, 2026-11-29.

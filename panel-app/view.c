@@ -235,7 +235,7 @@ static void open_row(const panel_view *v, canvas c, const game *g, int y) {
 }
 
 int panel_compute_library_slots(const panel_view *v, panel_slot_span out[PANEL_VISIBLE_ROWS]) {
-    if (!v || v->page != LIBRARY || !v->online || !v->catalog || !v->visible_count)
+    if (!v || v->page != LIBRARY || !v->online || !v->catalog || !v->visible_count || v->coexist_prompt)
         return 0;
     int first = panel_list_first(v->selected, v->visible_count);
     int n = 0;
@@ -340,8 +340,47 @@ static void library_list(const panel_view *v, canvas c) {
     }
 }
 
+static void format_activity_line(const panel_view *v, char *out, size_t cap) {
+    const activity_info *a = v->activity;
+    if (!a || !a->busy) {
+        if (cap)
+            out[0] = 0;
+        return;
+    }
+    if (!strcmp(a->phase, "registering")) {
+        if (a->groups > 1 && a->group > 0) {
+            if (*a->title)
+                snprintf(out, cap, tr(v, "Group %d/%d · Adding %d of %d · %s", "Grupo %d/%d · Añadiendo %d de %d · %s"),
+                         a->group, a->groups, a->done, a->total, a->title);
+            else
+                snprintf(out, cap, tr(v, "Group %d/%d · Adding %d of %d", "Grupo %d/%d · Añadiendo %d de %d"),
+                         a->group, a->groups, a->done, a->total);
+        } else if (a->total > 0) {
+            if (*a->title)
+                snprintf(out, cap, tr(v, "Adding %d of %d · %s", "Añadiendo %d de %d · %s"),
+                         a->done, a->total, a->title);
+            else
+                snprintf(out, cap, tr(v, "Adding %d of %d", "Añadiendo %d de %d"), a->done, a->total);
+        } else {
+            snprintf(out, cap, "%s", tr(v, "Adding games…", "Añadiendo juegos…"));
+        }
+    } else if (!strcmp(a->phase, "waiting_db")) {
+        snprintf(out, cap, "%s", tr(v, "Waiting for system database…", "Esperando a la base de datos…"));
+    } else if (!strcmp(a->phase, "restoring")) {
+        if (a->total > 0 && *a->title)
+            snprintf(out, cap, tr(v, "Restoring %d of %d · %s", "Restaurando %d de %d · %s"),
+                     a->done, a->total, a->title);
+        else
+            snprintf(out, cap, "%s", tr(v, "Restoring original files…", "Restaurando archivos originales…"));
+    } else if (*a->drive) {
+        snprintf(out, cap, tr(v, "Scanning %s…", "Escaneando %s…"), a->drive);
+    } else {
+        snprintf(out, cap, "%s", tr(v, "Scanning drives…", "Escaneando unidades…"));
+    }
+}
+
 static void draw_section_bar(const panel_view *v, canvas c) {
-    char buffer[256];
+    char buffer[320];
     for (int i = 0, x = LEFT; i < SECTIONS; i++) {
         int chosen = (int)v->section == i;
         snprintf(buffer, sizeof(buffer), "%s %d", section_name(v, i), v->counts[i]);
@@ -354,10 +393,35 @@ static void draw_section_bar(const panel_view *v, canvas c) {
     int restarts = 0;
     for (int i = 0; i < v->catalog->count; i++)
         restarts += v->catalog->games[i].state == RESTART;
-    if (*v->query) {
+    if (v->db_corrupt) {
+        right_aligned(c, RIGHT, 156, 28, RED,
+                      tr(v, "Database damaged: stop registering; restart PS4",
+                         "Base dañada: no registres más; reinicia la PS4"));
+    } else if (v->activity && v->activity->busy) {
+        format_activity_line(v, buffer, sizeof(buffer));
+        int width = text_width(28, buffer);
+        int maxw = 1040;
+        text(c, width > maxw ? RIGHT - maxw : RIGHT - width, 156, maxw + 28, 28, ORANGE, buffer);
+        fill(c, LEFT, 180, RIGHT - LEFT, 4, RULE);
+        int bar_w = RIGHT - LEFT;
+        int fill_w = (v->activity->total > 0)
+                         ? (int)((int64_t)bar_w * (v->activity->done > v->activity->total ? v->activity->total : v->activity->done) /
+                                 v->activity->total)
+                         : bar_w / 3;
+        if (fill_w < 24)
+            fill_w = 24;
+        if (fill_w > bar_w)
+            fill_w = bar_w;
+        fill(c, LEFT, 180, fill_w, 4, ORANGE);
+    } else if (*v->query) {
         snprintf(buffer, sizeof(buffer), tr(v, "Search: %s", "Búsqueda: %s"), v->query);
         int width = text_width(32, buffer);
         text(c, width > 800 ? RIGHT - 800 : RIGHT - width, 156, 832, 32, ORANGE, buffer);
+    } else if (v->coexist && v->coexist->auto_register_blocked) {
+        const char *mgr = *v->coexist->detected ? v->coexist->detected : "PS4Mount";
+        snprintf(buffer, sizeof(buffer),
+                 tr(v, "%s detected: auto-registration paused", "%s detectado: registro automático en pausa"), mgr);
+        right_aligned(c, RIGHT, 156, 28, GOLD, buffer);
     } else if (v->catalog->setup) {
         right_aligned(c, RIGHT, 156, 28, GOLD,
                       tr(v, "First start: hold L2, open Settings and save.", "Primer inicio: mantén L2, abre Ajustes y guarda."));
@@ -376,6 +440,26 @@ static void draw_section_bar(const panel_view *v, canvas c) {
 
 static void draw_library_body(const panel_view *v, canvas c) {
     if (!v->visible_count) {
+        if (v->activity && v->activity->busy) {
+            char detail[320];
+            format_activity_line(v, detail, sizeof(detail));
+            message(c, !strcmp(v->activity->phase, "registering")
+                           ? tr(v, "Adding games to your console…", "Añadiendo juegos a la consola…")
+                           : tr(v, "Working on your library…", "Actualizando tu biblioteca…"),
+                    detail);
+            fill(c, LEFT, 566, 900, 8, RULE);
+            int fill_w = (v->activity->total > 0)
+                             ? (int)((int64_t)900 *
+                                     (v->activity->done > v->activity->total ? v->activity->total : v->activity->done) /
+                                     v->activity->total)
+                             : 300;
+            if (fill_w < 32)
+                fill_w = 32;
+            if (fill_w > 900)
+                fill_w = 900;
+            fill(c, LEFT, 566, fill_w, 8, ORANGE);
+            return;
+        }
         if (*v->query)
             message(c, tr(v, "No matching games", "No hay coincidencias"),
                     tr(v, "Press Circle to clear the search.", "Pulsa círculo para borrar la búsqueda."));
@@ -391,6 +475,43 @@ static void draw_library_body(const panel_view *v, canvas c) {
     library_list(v, c);
 }
 
+static void show_coexist_prompt(const panel_view *v, canvas c) {
+    const char *mgr = (v->coexist && *v->coexist->detected) ? v->coexist->detected : "PS4Mount";
+    char title[160], line1[220], line2[260], line3[260];
+    if (v->coexist && v->coexist->can_ack) {
+        snprintf(title, sizeof(title),
+                 tr(v, "%s is installed on this console", "Hemos detectado %s en tu consola"), mgr);
+        snprintf(line1, sizeof(line1), "%s",
+                 tr(v, "Do you want to switch from it and use Lodestar instead?",
+                    "¿Quieres dejar de usarlo y pasar a Lodestar?"));
+        snprintf(line2, sizeof(line2),
+                 tr(v, "You do not need to delete %s right now (you can remove its icon later with Options > Delete).",
+                    "No hace falta borrar %s ahora (si quieres, luego puedes quitar su icono con Opciones > Eliminar)."),
+                 mgr);
+        snprintf(line3, sizeof(line3),
+                 tr(v, "Just avoid running both at once. Press Cross to use Lodestar; Lodestar never deletes %s files.",
+                    "Solo evita abrir los dos a la vez. Pulsa X para usar Lodestar; Lodestar nunca borra archivos de %s."),
+                 mgr);
+    } else {
+        snprintf(title, sizeof(title),
+                 tr(v, "%s is active in GoldHEN AutoRun", "%s está activo en AutoRun de GoldHEN"), mgr);
+        snprintf(line1, sizeof(line1), "%s",
+                 tr(v, "Automatic game registration is paused so both managers do not collide on reboot.",
+                    "El registro automático está en pausa para que no arranquen los dos al reiniciar."));
+        snprintf(line2, sizeof(line2),
+                 tr(v, "Disable %s in GoldHEN AutoRun or remove its line in /data/GoldHEN/payloads.ini.",
+                    "Desactiva %s en AutoRun de GoldHEN o quita su línea en /data/GoldHEN/payloads.ini."),
+                 mgr);
+        snprintf(line3, sizeof(line3), "%s",
+                 tr(v, "Press Circle to browse the library without automatic registration.",
+                    "Pulsa Círculo para ver la biblioteca sin registro automático."));
+    }
+    bold(c, LEFT, 340, 1600, 56, GOLD, title);
+    text(c, LEFT, 424, 1600, 36, WHITE, line1);
+    text(c, LEFT, 488, 1640, 30, TEXT, line2);
+    text(c, LEFT, 540, 1640, 30, MUTED, line3);
+}
+
 static void show_library(const panel_view *v, canvas c) {
     header(v, c);
     if (!v->online || !v->catalog) {
@@ -399,6 +520,10 @@ static void show_library(const panel_view *v, canvas c) {
                 tr(v, "Lodestar is not running", "Lodestar no está en marcha"),
                 tr(v, "Load the Lodestar payload and press Cross to reconnect.",
                    "Carga el payload de Lodestar y pulsa X para volver a conectar."));
+        return;
+    }
+    if (v->coexist_prompt && v->coexist && v->coexist->auto_register_blocked) {
+        show_coexist_prompt(v, c);
         return;
     }
     draw_section_bar(v, c);
@@ -688,10 +813,17 @@ static void show_wheel(const panel_view *v, canvas c) {
 static void footer(const panel_view *v, canvas c) {
     hint hints[6];
     int n = 0;
-    int games = v->page == LIBRARY && v->online && v->visible_count;
+    int prompt = v->page == LIBRARY && v->online && v->catalog &&
+                 v->coexist_prompt && v->coexist && v->coexist->auto_register_blocked;
+    int games = v->page == LIBRARY && v->online && v->visible_count && !prompt;
     if (v->wheel) {
         hints[n++] = (hint){PLAIN, "", tr(v, "Release L2 to choose", "Suelta L2 para elegir")};
         hints[n++] = (hint){CIRCLE, "", tr(v, "Cancel", "Cancelar")};
+    } else if (prompt) {
+        if (v->coexist->can_ack)
+            hints[n++] = (hint){CROSS, "", tr(v, "Use Lodestar", "Usar Lodestar")};
+        hints[n++] = (hint){KEY, "L2", tr(v, "Wheel", "Rueda")};
+        hints[n++] = (hint){CIRCLE, "", tr(v, "Browse without registering", "Ver sin registrar")};
     } else {
         if (v->page == LIBRARY && !v->online)
             hints[n++] = (hint){CROSS, "", tr(v, "Reconnect", "Reconectar")};
@@ -752,7 +884,7 @@ rect panel_wheel_pill_rect(int idx) {
 }
 
 int panel_open_row_y(const panel_view *v) {
-    if (!v || v->page != LIBRARY || !v->online || !v->catalog || !v->visible_count ||
+    if (!v || v->page != LIBRARY || !v->online || !v->catalog || !v->visible_count || v->coexist_prompt ||
         v->selected < 0 || v->selected >= v->visible_count)
         return -1;
     int first = panel_list_first(v->selected, v->visible_count);
@@ -814,7 +946,7 @@ int panel_find_cover_rect(const panel_view *v, const char *id, rect *out) {
         }
         return 0;
     }
-    if (v->page != LIBRARY || !v->online || !v->catalog || !v->visible_count)
+    if (v->page != LIBRARY || !v->online || !v->catalog || !v->visible_count || v->coexist_prompt)
         return 0;
     int first = panel_list_first(v->selected, v->visible_count);
     for (int i = first, y = LIST_TOP; i < v->visible_count; i++) {

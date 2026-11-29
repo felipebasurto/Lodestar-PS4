@@ -28,6 +28,11 @@ typedef struct {
     int req_counts[16];
     char last_change_path[256];
     char last_change_form[256];
+    char last_save_form[256];
+    int use_custom_state;
+    activity_info custom_activity;
+    coexist_info custom_coexist;
+    int custom_corrupt;
 
     /* Mock IME */
     int ime_open_calls;
@@ -92,6 +97,8 @@ static panel_result mock_perform(void *ctx, const panel_request *req, const int 
         snprintf(m->last_change_path, sizeof(m->last_change_path), "%s", req->path);
         snprintf(m->last_change_form, sizeof(m->last_change_form), "%s", req->form);
     }
+    if (req->kind == TASK_SAVE)
+        snprintf(m->last_save_form, sizeof(m->last_save_form), "%s", req->form);
     m->started_count++;
     pthread_cond_broadcast(&m->cv);
 
@@ -110,6 +117,10 @@ static panel_result mock_perform(void *ctx, const panel_request *req, const int 
     int empty = m->empty_catalog;
     int shuffle = m->shuffle_catalog;
     int ver = ++m->catalog_version;
+    int use_custom = m->use_custom_state;
+    activity_info c_act = m->custom_activity;
+    coexist_info c_cx = m->custom_coexist;
+    int c_corrupt = m->custom_corrupt;
     pthread_mutex_unlock(&m->mu);
 
     if (stop && __atomic_load_n(stop, __ATOMIC_ACQUIRE)) {
@@ -129,10 +140,22 @@ static panel_result mock_perform(void *ctx, const panel_request *req, const int 
             r.catalog = calloc(1, sizeof(*r.catalog));
             assert(r.catalog != NULL);
             fill_catalog(r.catalog, ver, empty, shuffle);
+            if (use_custom) {
+                r.catalog->activity = c_act;
+                r.catalog->coexist = c_cx;
+                r.catalog->db_corrupt = c_corrupt;
+            }
             r.ok = 1;
             break;
         case TASK_STATUS:
-            r.ok = (ver % 2) == 0;
+            if (use_custom) {
+                r.activity = c_act;
+                r.coexist = c_cx;
+                r.db_corrupt = c_corrupt;
+                r.ok = c_act.busy ? 1 : 0;
+            } else {
+                r.ok = (ver % 2) == 0;
+            }
             break;
         case TASK_CONFIG:
             r.ok = 1;
@@ -810,6 +833,111 @@ static void test_menu_feel_repeat_hysteresis_and_memory(void) {
     mock_destroy(&m);
 }
 
+/* PANEL-13 & PANEL-14: live registration progress polling + PS4Mount switch prompt. */
+static void test_activity_progress_and_coexist_prompt(void) {
+    mock_env m;
+    mock_init(&m);
+    m.empty_catalog = 1;
+    m.use_custom_state = 1;
+    m.custom_activity = (activity_info){
+        .busy = 1, .done = 6, .total = 21, .group = 2, .groups = 5,
+        .phase = "registering", .drive = "usb0", .title = "Bloodborne"
+    };
+    m.custom_coexist = (coexist_info){
+        .ps4mount_installed = 1, .ps4mount_autorun = 0, .coexist_ack = 0,
+        .can_ack = 1, .auto_register_blocked = 1, .detected = "PS4Mount"
+    };
+
+    applog log;
+    applog_open(&log, NULL, 0);
+    panel_app app;
+    assert(panel_app_init(&app, make_platform(&m), &log, 1) == 0);
+    assert(panel_app_start_worker(&app) == 0);
+
+    int64_t now = 1000;
+    panel_pad idle = {.connected = 1};
+    panel_app_tick(&app, &idle, now);
+    wait_finished(&m, 1);
+    now += 16;
+    panel_app_tick(&app, &idle, now);
+
+    /* Coexist prompt opens automatically and activity is tracked with 1s status poll. */
+    assert(app.online && app.coexist_prompt == 1 && app.activity.busy == 1);
+    assert(app.activity.group == 2 && app.activity.groups == 5 && app.activity.done == 6 && app.activity.total == 21);
+    assert(app.refresh_at == now + 1000);
+
+    /* Pressing Circle dismisses the coexist prompt without quitting the app. */
+    panel_pad circle = {.connected = 1, .buttons = PANEL_BTN_CIRCLE};
+    now += 16;
+    panel_app_tick(&app, &circle, now);
+    assert(!app.quit && app.coexist_prompt == 0 && app.coexist_dismissed == 1);
+    now += 16;
+    panel_app_tick(&app, &idle, now);
+
+    /* When activity transitions from busy -> idle on /api/status, app automatically reloads /api/games. */
+    int loads_before = m.req_counts[TASK_LOAD];
+    pthread_mutex_lock(&m.mu);
+    m.custom_activity = (activity_info){0};
+    m.custom_coexist = (coexist_info){
+        .ps4mount_installed = 1, .ps4mount_autorun = 0, .coexist_ack = 0,
+        .can_ack = 1, .auto_register_blocked = 1, .detected = "PS4Mount"
+    };
+    pthread_mutex_unlock(&m.mu);
+
+    now += 1100;
+    int prev_fin = m.finished_count;
+    panel_app_tick(&app, &idle, now);
+    wait_finished(&m, prev_fin + 1);
+    now += 16;
+    panel_app_tick(&app, &idle, now);
+    wait_finished(&m, prev_fin + 2);
+    now += 16;
+    panel_app_tick(&app, &idle, now);
+    assert(app.activity.busy == 0);
+    assert(m.req_counts[TASK_LOAD] == loads_before + 1);
+
+    /* Reset dismissal to test confirming Cross -> POST /api/config coexist_ack=1. */
+    app.coexist_dismissed = 0;
+    app.coexist_prompt = 1;
+    pthread_mutex_lock(&m.mu);
+    m.custom_coexist.coexist_ack = 1;
+    m.custom_coexist.can_ack = 0;
+    m.custom_coexist.auto_register_blocked = 0;
+    pthread_mutex_unlock(&m.mu);
+
+    panel_pad cross = {.connected = 1, .buttons = PANEL_BTN_CROSS};
+    prev_fin = m.finished_count;
+    now += 16;
+    panel_app_tick(&app, &cross, now);
+    now += 16;
+    panel_app_tick(&app, &idle, now); /* schedule() submits queued TASK_SAVE */
+    wait_finished(&m, prev_fin + 1);
+    now += 16;
+    panel_app_tick(&app, &idle, now); /* accept TASK_SAVE + schedule queued TASK_LOAD */
+    wait_finished(&m, prev_fin + 2);
+    now += 16;
+    panel_app_tick(&app, &idle, now);
+    assert(!strcmp(m.last_save_form, "coexist_ack=1"));
+    assert(app.coexist_prompt == 0 && app.coexist.auto_register_blocked == 0);
+
+    /* AutoRun cannot be bypassed by pressing Cross on the prompt. */
+    int saves_before = m.req_counts[TASK_SAVE];
+    app.coexist = (coexist_info){
+        .ps4mount_installed = 1, .ps4mount_autorun = 1, .can_ack = 0,
+        .auto_register_blocked = 1, .detected = "PS4Mount"
+    };
+    app.coexist_prompt = 1;
+    now += 16;
+    panel_app_tick(&app, &cross, now);
+    now += 16;
+    panel_app_tick(&app, &idle, now);
+    assert(m.req_counts[TASK_SAVE] == saves_before);
+
+    panel_app_destroy(&app);
+    applog_close(&log);
+    mock_destroy(&m);
+}
+
 int main(void) {
     test_cooperative_shutdown_and_no_post_quit_mutation();
     test_write_not_clobbered_by_read();
@@ -818,6 +946,7 @@ int main(void) {
     test_applog_rotation_and_redaction();
     test_deterministic_input_fuzz();
     test_menu_feel_repeat_hysteresis_and_memory();
-    puts("PANEL-10/11/12 app lifecycle, worker safety, applog and 15000-tick fuzz hold");
+    test_activity_progress_and_coexist_prompt();
+    puts("PANEL-10/11/12/13/14 app lifecycle, worker safety, applog, progress, coexist and 15000-tick fuzz hold");
     return 0;
 }

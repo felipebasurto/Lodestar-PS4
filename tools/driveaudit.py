@@ -166,6 +166,14 @@ def parse_pkg_header(head, size):
         problems.append(("short-header", "the header ends before the pkg size field"))
         return problems, info
     declared = int.from_bytes(head[SIZE_OFF:SIZE_OFF + 8], "big")
+    if declared == 0 and head[0x77] == 0x1c:
+        pfs_off = int.from_bytes(head[0x410:0x418], "big")
+        pfs_size = int.from_bytes(head[0x418:0x420], "big")
+        if pfs_off == 0 and pfs_size == 0:
+            body_off = int.from_bytes(head[0x20:0x28], "big")
+            body_size = int.from_bytes(head[0x28:0x30], "big")
+            if body_off >= 0x2000 and body_size > 0:
+                declared = body_off + body_size
     info["declared"] = declared
     if declared == 0:
         problems.append(("size-zero", f"the header declares a size of 0 in a file of {human_size(size)}"))

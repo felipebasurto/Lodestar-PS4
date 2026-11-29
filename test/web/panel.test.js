@@ -758,8 +758,36 @@ function tKeys(file) {
   p = page('legacy.html', {}); ({ w, d, reqs } = p);
   await tick();
   ok(d.getElementById('coexist-banner').style.display === 'block' &&
-    d.getElementById('cx-main').textContent.includes('PS4Mount is still installed or active in GoldHEN AutoRun'),
-    'legacy panel shows English PS4Mount coexistence banner (PANEL-13)');
+    d.getElementById('cx-main').textContent.includes('PS4Mount is still installed or active in GoldHEN AutoRun') &&
+    d.getElementById('cx-use').style.display === 'none',
+    'legacy panel shows English PS4Mount AutoRun coexistence banner without bypass button (PANEL-13)');
+
+  // --- PANEL-13: friendly switch fallback when PS4Mount is installed WITHOUT AutoRun
+  COEXIST = { ps4mount_installed: true, ps4mount_autorun: false, ps4mount_state: true, coexist_ack: false, can_ack: true, auto_register_blocked: true, detected: 'PS4Mount', reasons: ['PSMT00001'] };
+  REPLY_LANG = 'es';
+  p = page('index.html', { dialog: true }); ({ w, d, reqs } = p);
+  await tick();
+  ok(d.getElementById('coexist-banner').hidden === false &&
+    d.getElementById('cx-main').textContent.includes('Hemos detectado PS4Mount') &&
+    d.getElementById('cx-use').hidden === false &&
+    d.getElementById('cx-use').textContent === 'Usar Lodestar',
+    'modern panel shows Spanish switch prompt and Usar Lodestar button when PS4Mount is installed without AutoRun (PANEL-13)');
+  d.getElementById('cx-use').click();
+  await tick();
+  ok(reqs.some(r => r.method === 'POST' && r.url === '/api/config' && r.body === 'coexist_ack=1'),
+    'modern panel Usar Lodestar button posts coexist_ack=1 to /api/config (PANEL-13)');
+  REPLY_LANG = 'en';
+  p = page('legacy.html', {}); ({ w, d, reqs } = p);
+  await tick();
+  ok(d.getElementById('coexist-banner').style.display === 'block' &&
+    d.getElementById('cx-main').textContent.includes('PS4Mount is installed on this console') &&
+    d.getElementById('cx-use').style.display === 'inline-block' &&
+    d.getElementById('cx-use').textContent === 'Use Lodestar',
+    'legacy panel shows English switch prompt and Use Lodestar button when installed without AutoRun (PANEL-13)');
+  d.getElementById('cx-use').click();
+  await tick();
+  ok(reqs.some(r => r.method === 'POST' && r.url === '/api/config' && r.body === 'coexist_ack=1'),
+    'legacy panel Use Lodestar button posts coexist_ack=1 to /api/config (PANEL-13)');
   COEXIST = { ps4mount_installed: false, ps4mount_autorun: false, ps4mount_state: false, auto_register_blocked: false, reasons: [] };
   REPLY_LANG = undefined;
 

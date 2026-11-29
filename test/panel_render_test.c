@@ -365,6 +365,40 @@ static void verify_double_buffer_exactness(test_fixture *f) {
     v.visible_count = f->cat.count;
     STEP("restore_catalog");
 
+    /* 10b. Live registration activity progress, empty-library progress, db_corrupt and coexist prompt (PANEL-13/14). */
+    activity_info act = {.busy = 1, .done = 6, .total = 21, .group = 2, .groups = 5,
+                         .phase = "registering", .drive = "usb0", .title = "Bloodborne"};
+    coexist_info cx = {0};
+    v.activity = &act;
+    v.coexist = &cx;
+    STEP("activity_group2");
+    act.done = 11;
+    act.group = 3;
+    snprintf(act.title, sizeof(act.title), "Elden Ring");
+    STEP("activity_group3_partial");
+    v.visible_count = 0;
+    STEP("activity_empty_lib");
+    act.busy = 0;
+    act.phase[0] = 0;
+    v.visible_count = f->cat.count;
+    STEP("activity_done");
+    v.db_corrupt = 1;
+    STEP("db_corrupt_on");
+    v.db_corrupt = 0;
+    STEP("db_corrupt_off");
+    cx = (coexist_info){.ps4mount_installed = 1, .can_ack = 1, .auto_register_blocked = 1, .detected = "PS4Mount"};
+    v.coexist_prompt = 1;
+    STEP("coexist_prompt_ack");
+    cx.ps4mount_autorun = 1;
+    cx.can_ack = 0;
+    STEP("coexist_prompt_autorun");
+    v.coexist_prompt = 0;
+    STEP("coexist_dismissed_bar");
+    cx = (coexist_info){0};
+    v.activity = NULL;
+    v.coexist = NULL;
+    STEP("coexist_cleared");
+
     /* 11. 60 frames of deterministic random transitions across all states */
     uint32_t rng = 0x12345678u;
     for (int i = 0; i < 60; i++) {

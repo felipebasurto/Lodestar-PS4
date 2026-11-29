@@ -19,12 +19,12 @@ CC=${CC:-clang}
 LD=${LD:-ld.lld}
 TITLE_ID=LODS00001 # must match PANEL_APP_TID in src/main.c
 CONTENT_ID=IV0000-${TITLE_ID}_00-LODESTARPANEL000
-VER=02.01
+VER=02.02
 W=../build/panel-app
 export OO_PS4_TOOLCHAIN=$O DOTNET_SYSTEM_GLOBALIZATION_INVARIANT=1
 rm -rf "$W" && mkdir -p "$W/sce_sys/about" "$W/sce_module"
 for source in main.c app.c applog.c render.c api.c draw.c view.c lane.c art.c ../src/json.c; do
-    "$CC" --target=x86_64-pc-freebsd12-elf -std=gnu17 -fshort-wchar -fPIC -funwind-tables -O2 -Wall -Wextra \
+    "$CC" --target=x86_64-pc-freebsd12-elf -std=gnu17 -DPANEL_PS4 -fshort-wchar -fPIC -funwind-tables -O2 -Wall -Wextra \
         -c -isysroot "$O" -isystem "$O/include" -o "$W/$(basename "${source%.c}").o" "$source"
 done
 "$LD" "$W"/{main,app,applog,render,api,draw,view,lane,art,json}.o -o "$W/panel-app.elf" -m elf_x86_64 -pie \

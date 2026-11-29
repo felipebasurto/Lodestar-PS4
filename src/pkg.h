@@ -75,6 +75,10 @@ typedef struct {
     uint64_t bytes_read;
 } pkg_t;
 
+/* Declared total package size from a >= 0x438-byte PKG header (PKG-5).
+ * Normal packages carry it at 0x430; license-only add-ons (0x1c, no PFS) carry body_offset (0x20) + body_size (0x28). */
+uint64_t pkg_declared_size(const uint8_t *header, size_t len);
+
 /* Opens and parses a PS4 pkg. Returns 0 on success. */
 int pkg_open(pkg_t *pkg, const char *path);
 void pkg_close(pkg_t *pkg);

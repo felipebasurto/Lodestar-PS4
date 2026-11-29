@@ -69,6 +69,18 @@ class AuditTest(unittest.TestCase):
         self.assertEqual(findings, [])
         self.assertEqual(stats["pkgs"], 2)
 
+    def test_license_only_0x1c_addon_uses_body_bounds(self):
+        p = self.pkg("ps4/CUSA00000/addcont/CUSA00000/DLCPKG0000000001/ac.pkg",
+                     content_id=DLC_CID, size=0x4000, declared=0)
+        with open(p, "r+b") as f:
+            f.seek(0x20)
+            f.write(struct.pack(">QQ", 0x2000, 0x2000))
+            f.seek(0x77)
+            f.write(b"\x1c")
+        findings, stats = self.audit()
+        self.assertEqual(findings, [])
+        self.assertEqual(stats["pkgs"], 1)
+
     def test_bad_magic(self):
         self.pkg("notapkg.pkg", magic=b"PK\x03\x04")
         findings, _ = self.audit()

@@ -109,6 +109,34 @@ int main(void) {
     r = json("{\"activity\":{\"phase\":\"scanning\"}}");
     assert(api_scan_active(&r) == 1);
 
+    /* PANEL-13 / PANEL-14: full status/library parsing of activity, coexist and db_corrupt. */
+    {
+        activity_info act = {0};
+        coexist_info cx = {0};
+        int corrupt = 0;
+        char reason[64] = "";
+        r = json("{\"db_corrupt\":true,\"db_corrupt_reason\":\"app.db-corrupt\","
+                 "\"coexist\":{\"ps4mount_installed\":true,\"ps4mount_autorun\":false,"
+                 "\"coexist_ack\":false,\"can_ack\":true,\"auto_register_blocked\":true,\"detected\":\"PS4Mount\"},"
+                 "\"activity\":{\"busy\":true,\"phase\":\"registering\",\"drive\":\"usb0\","
+                 "\"title\":\"Bloodborne\",\"done\":6,\"total\":21,\"group\":2,\"groups\":5}}");
+        assert(!api_status(&r, &act, &cx, &corrupt, reason, sizeof(reason)));
+        assert(corrupt == 1 && !strcmp(reason, "app.db-corrupt"));
+        assert(act.busy && !strcmp(act.phase, "registering") && !strcmp(act.drive, "usb0"));
+        assert(!strcmp(act.title, "Bloodborne") && act.done == 6 && act.total == 21 && act.group == 2 && act.groups == 5);
+        assert(cx.auto_register_blocked && cx.can_ack && !cx.ps4mount_autorun && !strcmp(cx.detected, "PS4Mount"));
+
+        library *lib2 = calloc(1, sizeof(*lib2));
+        assert(lib2);
+        r = json("{\"lang\":\"es\",\"db_corrupt\":false,"
+                 "\"coexist\":{\"ps4mount_installed\":true,\"ps4mount_autorun\":false,\"auto_register_blocked\":true},"
+                 "\"activity\":{\"busy\":true,\"phase\":\"scanning\",\"drive\":\"usb0\"},\"games\":[]}");
+        assert(!api_library(&r, lib2));
+        assert(lib2->activity.busy && !strcmp(lib2->activity.phase, "scanning"));
+        assert(lib2->coexist.auto_register_blocked && lib2->coexist.can_ack && !strcmp(lib2->coexist.detected, "PS4Mount"));
+        free(lib2);
+    }
+
     downloads list = {0};
     r = json("{\"configured\":true,\"jobs\":[{\"name\":\"Game.zip\",\"state\":\"running\"}],"
              "\"job\":{\"busy\":true,\"name\":\"Game.zip\",\"done\":2000,\"total\":3000}}");

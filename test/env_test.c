@@ -164,10 +164,33 @@ static void test_installed_and_autorun(void) {
           "autorun_edit_ini preserves PS4Mount line (P4N-19)");
     buf_free(&out);
 
-    char js[256];
+    char js[320];
     size_t n = coexist_format_json(&s, js, sizeof(js));
-    CHECK(n > 0 && strstr(js, "\"auto_register_blocked\":true") != NULL && strstr(js, "\"autorun\"") != NULL,
-          "coexist_format_json serializes blocked state and reasons");
+    CHECK(n > 0 && strstr(js, "\"auto_register_blocked\":true") != NULL && strstr(js, "\"autorun\"") != NULL &&
+              strstr(js, "\"can_ack\":false") != NULL && strstr(js, "\"detected\":\"PS4Mount\"") != NULL,
+          "coexist_format_json serializes blocked AutoRun state (not ackable)");
+    /* Active AutoRun cannot be bypassed even when coexist_ack=1 (P4N-32). */
+    CHECK(coexist_block_auto_register_ack(&s, 1) == 1 && coexist_can_ack(&s, 0) == 0,
+          "AutoRun still blocks even with coexist_ack=1");
+
+    /* Installed without AutoRun: blocked when ack=0 (can_ack=1), unblocked when ack=1 (P4N-32). */
+    write_bytes(fx.ini, ini_off, strlen(ini_off));
+    snprintf(p, sizeof(p), "%s/PSMT00001", fx.user_app);
+    mkdir(p, 0755);
+    coexist_probe(&fx.paths, &s);
+    CHECK(coexist_block_auto_register_ack(&s, 0) == 1 && coexist_can_ack(&s, 0) == 1,
+          "installed without AutoRun blocks until acked and sets can_ack=1");
+    CHECK(coexist_block_auto_register_ack(&s, 1) == 0 && coexist_can_ack(&s, 1) == 0,
+          "installed without AutoRun unblocks after coexist_ack=1");
+    n = coexist_format_json_ack(&s, 0, js, sizeof(js));
+    CHECK(n > 0 && strstr(js, "\"can_ack\":true") != NULL && strstr(js, "\"coexist_ack\":false") != NULL &&
+              strstr(js, "\"auto_register_blocked\":true") != NULL,
+          "coexist_format_json_ack reports can_ack=true when installed without AutoRun");
+    n = coexist_format_json_ack(&s, 1, js, sizeof(js));
+    CHECK(n > 0 && strstr(js, "\"can_ack\":false") != NULL && strstr(js, "\"coexist_ack\":true") != NULL &&
+              strstr(js, "\"auto_register_blocked\":false") != NULL,
+          "coexist_format_json_ack reports unblocked after coexist_ack=1");
+    rmdir(p);
 }
 
 static void test_decisions(void) {

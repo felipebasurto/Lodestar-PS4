@@ -188,6 +188,12 @@ static void snapshot_from_view(view_snapshot *s, const panel_view *v) {
     copy_str(s->feedback, sizeof(s->feedback), v->feedback);
     copy_str(s->local_url, sizeof(s->local_url), v->local_url);
     copy_str(s->entered_url, sizeof(s->entered_url), v->entered_url);
+    if (v->activity)
+        s->activity = *v->activity;
+    if (v->coexist)
+        s->coexist = *v->coexist;
+    s->db_corrupt = v->db_corrupt;
+    s->coexist_prompt = v->coexist_prompt;
     if (v->config)
         s->config = *v->config;
     s->slot_count = panel_compute_library_slots(v, s->slots);
@@ -197,6 +203,7 @@ static int footer_differs(const view_snapshot *a, const view_snapshot *b) {
     if (!a->valid)
         return 1;
     if (a->waiting != b->waiting || a->link_writing != b->link_writing ||
+        a->coexist_prompt != b->coexist_prompt || a->coexist.can_ack != b->coexist.can_ack ||
         strcmp(a->feedback, b->feedback) != 0)
         return 1;
     if (b->page == LIBRARY &&
@@ -213,7 +220,9 @@ static int needs_full_page_redraw(const view_snapshot *p, const view_snapshot *c
     if (!p->valid)
         return 1;
     if (p->page != c->page || p->spanish != c->spanish || p->online != c->online ||
-        p->has_catalog != c->has_catalog || p->catalog_gen != c->catalog_gen)
+        p->has_catalog != c->has_catalog || p->catalog_gen != c->catalog_gen ||
+        p->coexist_prompt != c->coexist_prompt || p->db_corrupt != c->db_corrupt ||
+        memcmp(&p->coexist, &c->coexist, sizeof(coexist_info)) != 0)
         return 1;
     if (p->wheel && !c->wheel)
         return 1; /* wheel closed: repaint underlying screen */
@@ -224,6 +233,7 @@ static int needs_full_page_redraw(const view_snapshot *p, const view_snapshot *c
                      p->links_gen != c->links_gen || p->config_gen != c->config_gen ||
                      p->dests_gen != c->dests_gen ||
                      p->waiting != c->waiting || p->link_writing != c->link_writing ||
+                     memcmp(&p->activity, &c->activity, sizeof(activity_info)) != 0 ||
                      strcmp(p->query, c->query) != 0 ||
                      strcmp(p->feedback, c->feedback) != 0 ||
                      strcmp(p->local_url, c->local_url) != 0 ||
@@ -233,6 +243,8 @@ static int needs_full_page_redraw(const view_snapshot *p, const view_snapshot *c
 
     if (c->page == LIBRARY) {
         if (!c->online && p->loading_library != c->loading_library)
+            return 1;
+        if (!c->visible_count && memcmp(&p->activity, &c->activity, sizeof(activity_info)) != 0)
             return 1;
     } else if (c->page == DETAIL) {
         if (strcmp(p->focused_id, c->focused_id) != 0)
@@ -334,11 +346,12 @@ int panel_renderer_present(panel_renderer *r, const panel_view *v, int back_idx,
     } else {
         int list_repainted = 0;
 
-        if (cur.page == LIBRARY && cur.online && cur.has_catalog) {
+        if (cur.page == LIBRARY && cur.online && cur.has_catalog && !cur.coexist_prompt) {
             int section_or_query = prev->section != cur.section || strcmp(prev->query, cur.query) != 0;
+            int activity_changed = memcmp(&prev->activity, &cur.activity, sizeof(activity_info)) != 0;
             int vis_changed = prev->visible_count != cur.visible_count;
             if (section_or_query || vis_changed) {
-                if (section_or_query) {
+                if (section_or_query || activity_changed) {
                     panel_draw_section_bar_region(v, sh);
                     damage_add(&frame_dmg, panel_section_bar_rect());
                 }
@@ -347,6 +360,10 @@ int panel_renderer_present(panel_renderer *r, const panel_view *v, int back_idx,
                 damage_add(&frame_dmg, body);
                 list_repainted = 1;
             } else if (cur.visible_count) {
+                if (activity_changed) {
+                    panel_draw_section_bar_region(v, sh);
+                    damage_add(&frame_dmg, panel_section_bar_rect());
+                }
                 if (prev->selected != cur.selected) {
                     int prev_first = panel_list_first(prev->selected, prev->visible_count);
                     int cur_first = panel_list_first(cur.selected, cur.visible_count);

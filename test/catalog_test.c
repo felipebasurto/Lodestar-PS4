@@ -410,12 +410,66 @@ static void test_large_catalog(void) {
     catalog_free(&c);
 }
 
+static void test_license_only_addon(void) {
+    printf("catalog: PKG-5 license-only 0x1c add-on with zero 0x430\n");
+    char root[] = "/tmp/ps4mount-cat-dlc1c-XXXXXX";
+    if (!mkdtemp(root)) {
+        CHECK(0);
+        return;
+    }
+    pkg_at(root, "Game/app.pkg", GAME_CID, "gd", 1, 0x4000, 0x4000, "01.00");
+    pkg_at(root, "Game/dlc-ok.pkg", "UP0002-CUSA00001_00-CODBO2SEASONPASS", "ac", 1, 0, 0x4000, "01.00");
+    pkg_at(root, "Game/dlc-cut.pkg", "UP0002-CUSA00001_00-CODBO2CSMTICPACK", "ac", 1, 0, 0x3000, "01.00");
+    const char *patch_paths[2] = {"Game/dlc-ok.pkg", "Game/dlc-cut.pkg"};
+    for (int i = 0; i < 2; i++) {
+        char fp[PATH_MAX];
+        snprintf(fp, sizeof(fp), "%s/%s", root, patch_paths[i]);
+        FILE *f = fopen(fp, "r+b");
+        CHECK(f != NULL);
+        if (f) {
+            uint8_t ct = 0x1c, z16[16] = {0}, b16[16] = {0};
+            put_be64(b16, 0x2000);
+            put_be64(b16 + 8, 0x2000);
+            fseek(f, 0x20, SEEK_SET);
+            fwrite(b16, 1, 16, f);
+            fseek(f, 0x77, SEEK_SET);
+            fwrite(&ct, 1, 1, f);
+            fseek(f, 0x410, SEEK_SET);
+            fwrite(z16, 1, 16, f);
+            fclose(f);
+        }
+    }
+    catalog_t c = {0};
+    CHECK(catalog_walk(&c, root, NULL, NULL, NULL, 0) == 3);
+    CHECK(catalog_read(&c) == 3);
+    int saw_ok = 0, saw_short = 0;
+    for (int i = 0; i < c.npkgs; i++) {
+        if (strstr(c.pkgs[i].path, "dlc-ok.pkg"))
+            saw_ok = (c.pkgs[i].state == CAT_OK);
+        if (strstr(c.pkgs[i].path, "dlc-cut.pkg"))
+            saw_short = (c.pkgs[i].state == CAT_SHORT && c.pkgs[i].full_size == 0x4000);
+    }
+    CHECK(saw_ok && saw_short);
+    catalog_free(&c);
+    char cmd[PATH_MAX + 16];
+    snprintf(cmd, sizeof(cmd), "%s/Game/app.pkg", root);
+    unlink(cmd);
+    snprintf(cmd, sizeof(cmd), "%s/Game/dlc-ok.pkg", root);
+    unlink(cmd);
+    snprintf(cmd, sizeof(cmd), "%s/Game/dlc-cut.pkg", root);
+    unlink(cmd);
+    snprintf(cmd, sizeof(cmd), "%s/Game", root);
+    rmdir(cmd);
+    rmdir(root);
+}
+
 int main(void) {
     test_scan();
     test_large_catalog();
     test_skip_dir();
     test_choose();
     test_classics();
+    test_license_only_addon();
     printf("%d checks, %d failed\n", g_checks, g_failed);
     return g_failed ? 1 : 0;
 }

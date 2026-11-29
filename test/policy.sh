@@ -178,5 +178,13 @@ for path in sys.argv[1:]:
 sys.exit(bad)
 PY
 
+# PANEL-14: OpenOrbis maps CLOCK_MONOTONIC to 1 (FreeBSD CLOCK_VIRTUAL, CPU time), stalling
+# timers and IME cooldowns while sleeping. panel-app/*.c must use panel_mono_ms() from clock.h
+# and panel-app/build.sh must define -DPANEL_PS4 so PS4 builds call sceKernelGetProcessTime().
+grep -n 'clock_gettime(CLOCK_MONOTONIC' panel-app/*.c &&
+    rule "panel-app/*.c must use panel_mono_ms() from clock.h, never clock_gettime(CLOCK_MONOTONIC) directly (PANEL-14)"
+grep -q -- '-DPANEL_PS4' panel-app/build.sh ||
+    rule "panel-app/build.sh must pass -DPANEL_PS4 so clock.h uses sceKernelGetProcessTime() on PS4 (PANEL-14)"
+
 [ $fail = 0 ] && echo "policy: all rules hold"
 exit $fail

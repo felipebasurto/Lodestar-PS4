@@ -60,6 +60,8 @@ typedef struct {
     enum panel_task kind;
     int ok;
     int http_status;
+    int err_stage;
+    int err_no;
     int64_t elapsed_ms;
     char message[384];
     library *catalog;
@@ -67,6 +69,10 @@ typedef struct {
     artwork cover;
     downloads links;
     destinations dests;
+    activity_info activity;
+    coexist_info coexist;
+    int db_corrupt;
+    char db_corrupt_reason[160];
     char local_url[48];
 } panel_result;
 
@@ -96,6 +102,11 @@ typedef struct {
 
     library *catalog;
     settings config, original_config;
+    activity_info activity;
+    coexist_info coexist;
+    int db_corrupt;
+    char db_corrupt_reason[160];
+    int coexist_prompt, coexist_dismissed;
     int spanish, online, config_ready, selected, in_sidebar, visible_count;
     int indices[GAME_LIMIT], counts[SECTIONS], category, setting_row;
     enum section section;

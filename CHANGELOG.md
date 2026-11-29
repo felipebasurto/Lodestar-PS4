@@ -2,6 +2,42 @@
 
 Lodestar (PS4Mount PS4 before 2.0.0) began as a PS4-only port of [PS4Mount](https://github.com/gasb07/ps4mount) by gasb07 (PS5); its versions start again at 0.1.0. The history of the original is in its project and in this repository's git history.
 
+## 3.1.0-rc.5
+
+**Test release.** Fixes the PS4 hardware regressions found during the `3.1.0-rc.4` test on firmware 14.00 (`panel-app` clock freeze, loopback TCP connection, missing live registration progress) plus license-only `0x1c` DLC sizing and a one-step PS4Mount transition prompt.
+
+1. Load `lodestar-ps4.bin` with GoldHEN (use the `.elf` if your loader takes ELF).
+2. Install `lodestar-panel.pkg` with GoldHEN's Package Installer.
+3. Open **Lodestar** on the PS4, or the address in the startup notification on a network you trust. [User guide](https://github.com/felipebasurto/Lodestar-PS4/blob/v3.1.0-rc.5/docs/guide.md).
+
+**Fixed PS4 app clock freeze (`PANEL-14`).** OpenOrbis maps `CLOCK_MONOTONIC` to `1` (`CLOCK_VIRTUAL`, process CPU time on PS4), which stalled the IME cooldown after closing Search and froze controller input. The PS4 app now reads monotonic wall time from `sceKernelGetProcessTime()`.
+
+**Fixed PS4 app loopback connection (`PANEL-14`).** The native app no longer aborts before `connect()` when the PS4 sandbox rejects `fcntl(F_GETFL)`. It tries PS4 `SO_NBIO` / `FIONBIO` / `fcntl` with socket timeouts and logs the failing stage and `errno` on errors.
+
+**Live registration progress in the PS4 app (`PANEL-14`).** While Lodestar is scanning or registering games, the PS4 app polls `/api/status` every second, shows the active group, count, title and progress bar, and refreshes the library automatically when done. It also displays `db_corrupt` warnings.
+
+**License-only `0x1c` DLC support (`PKG-5`).** Official `0x1c` add-ons without a PFS image legitimately leave `0x430` at `0` and store their size in `body_offset (0x20) + body_size (0x28)`. `pkg_open`, `catalog.c` and `tools/driveaudit.py` now derive their real size instead of generating 0-byte metadata or rejecting them as damaged.
+
+**One-step switch from PS4Mount (`P4N-32` / `PANEL-13`).** When PS4Mount is installed without GoldHEN AutoRun, both the PS4 app and the web panels offer a **Use Lodestar** confirmation (`coexist_ack=1`) without requiring manual deletion first. Active GoldHEN AutoRun entries still block until disabled.
+
+**Español**
+
+**Versión de prueba.** Corrige los fallos de hardware encontrados al probar `3.1.0-rc.4` en PS4 14.00 (bloqueo tras Buscar, conexión TCP de la app nativa y falta de progreso en pantalla), el tamaño de los DLC solo-licencia `0x1c` y añade un aviso en un paso para pasar desde PS4Mount.
+
+1. Carga `lodestar-ps4.bin` con GoldHEN (usa el `.elf` si tu cargador trabaja con ELF).
+2. Instala `lodestar-panel.pkg` con el instalador de paquetes de GoldHEN.
+3. Abre **Lodestar** en la PS4, o la dirección del aviso de arranque desde una red de confianza. [Guía de uso](https://github.com/felipebasurto/Lodestar-PS4/blob/v3.1.0-rc.5/docs/guia.md).
+
+**Arreglado el bloqueo al salir de Buscar (`PANEL-14`).** OpenOrbis define `CLOCK_MONOTONIC` como `1` (`CLOCK_VIRTUAL`, tiempo de CPU en PS4), lo que congelaba el cooldown del teclado y bloqueaba el mando. La app de PS4 usa ahora `sceKernelGetProcessTime()`.
+
+**Arreglada la conexión de la app con el payload (`PANEL-14`).** La app nativa ya no aborta antes de `connect()` cuando el sandbox de PS4 rechaza `fcntl(F_GETFL)`: usa `SO_NBIO` / `FIONBIO` / `fcntl` con timeouts y registra fase y `errno` en `panel-app.log` si hay error.
+
+**Progreso en vivo en la app de PS4 (`PANEL-14`).** Mientras Lodestar escanea o registra juegos, la app consulta `/api/status` cada segundo, muestra el grupo, el contador, el título y la barra de progreso en directo, y recarga la biblioteca sola al terminar. También muestra el aviso de `db_corrupt`.
+
+**Soporte para DLC solo-licencia `0x1c` (`PKG-5`).** Los DLC `0x1c` sin imagen PFS dejan `0x430` a `0` y guardan su tamaño en `body_offset (0x20) + body_size (0x28)`. `pkg_open`, `catalog.c` y `tools/driveaudit.py` calculan ahora su tamaño real en lugar de generar metadatos de 0 bytes o rechazarlos como dañados.
+
+**Cambio en un paso desde PS4Mount (`P4N-32` / `PANEL-13`).** Cuando PS4Mount está instalado sin AutoRun de GoldHEN, tanto la app de PS4 como el panel web ofrecen pulsar **Usar Lodestar** (`coexist_ack=1`) sin tener que borrarlo antes. Si está activo en AutoRun, el bloqueo sigue siendo estricto.
+
 ## 3.1.0-rc.4
 
 **Test release.** Host tests, the SDK compile check and the panel tests pass, but **this build has not been tried on a real PS4 yet**. Keep a version that works for you. This release exists because rc.3's first-start flow was unsafe: the panel app could open with no valid user, crash on exit, and the first-start countdown could register the whole USB library at once. All three are fixed and guarded.

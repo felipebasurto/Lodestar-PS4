@@ -246,6 +246,7 @@ form.settings input.num{width:6em}
   <div id="coexist-banner" role="alert" hidden>
     <div id="cx-main"></div>
     <div class="cx-detail" id="cx-detail"></div>
+    <div><button type="button" id="cx-use" class="small" hidden></button></div>
   </div>
   <div id="restart-banner" role="alert" hidden>
     <div class="rb-main" id="rb-main"></div>
@@ -693,11 +694,23 @@ function load() {
     }
     var cxb = $('coexist-banner');
     var cxBlocked = !!(j.coexist && j.coexist.auto_register_blocked);
+    var cxCanAck = !!(cxBlocked && (j.coexist.can_ack === true || (j.coexist.can_ack === undefined && j.coexist.ps4mount_installed && !j.coexist.ps4mount_autorun && !j.coexist.coexist_ack)));
     cxb.hidden = !cxBlocked;
     if (cxBlocked) {
-      $('cx-main').textContent = t('PS4Mount is still installed or active in GoldHEN AutoRun: automatic game registration is paused.');
+      var cxMgr = (j.coexist && j.coexist.detected) || 'PS4Mount';
       var cxWhy = (j.coexist.reasons && j.coexist.reasons.length) ? ' (' + j.coexist.reasons.join(', ') + ')' : '';
-      $('cx-detail').textContent = t('Remove PS4Mount or disable it in payloads.ini before continuing so your shared library is not registered twice. Lodestar never deletes PS4Mount files.') + cxWhy;
+      if (cxCanAck) {
+        $('cx-main').textContent = t('{0} is installed on this console: do you want to switch to Lodestar?', cxMgr);
+        $('cx-detail').textContent = t('Automatic game registration is paused until you confirm. You do not need to delete {0} now (just avoid running both at once). Lodestar never deletes {0} files.', cxMgr) + cxWhy;
+        $('cx-use').textContent = t('Use Lodestar');
+        $('cx-use').hidden = false;
+      } else {
+        $('cx-main').textContent = t('PS4Mount is still installed or active in GoldHEN AutoRun: automatic game registration is paused.');
+        $('cx-detail').textContent = t('Remove PS4Mount or disable it in payloads.ini before continuing so your shared library is not registered twice. Lodestar never deletes PS4Mount files.') + cxWhy;
+        $('cx-use').hidden = true;
+      }
+    } else {
+      $('cx-use').hidden = true;
     }
     $('setupnote').hidden = !j.setup;
     $('mc-ver').textContent = j.version;
@@ -739,6 +752,14 @@ $('grid').addEventListener('click', onAction);
 $('g-actions').addEventListener('click', onAction);
 $('q').addEventListener('input', render);
 $('rescan').onclick = function () { api('/api/rescan', 'POST').then(function (j) { toast(j.message); setTimeout(load, 3000); }); };
+$('cx-use').onclick = function () {
+  var btn = $('cx-use');
+  btn.disabled = true;
+  api('/api/config', 'POST', 'coexist_ack=1')
+    .then(function (j) { toast(j.message || t('Switching to Lodestar…')); return load(); })
+    .catch(function (err) { toast(t('Error: {0}', err.message)); })
+    .then(function () { btn.disabled = false; });
+};
 $('logbtn').onclick = function () { api('/api/log').then(function (j) { $('log').textContent = j.log; $('logdlg').showModal(); }); };
 $('settingsbtn').onclick = function () {
   api('/api/config').then(function (c) {

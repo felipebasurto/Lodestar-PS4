@@ -20,8 +20,20 @@ typedef struct {
 } drive;
 
 typedef struct {
-    int count, drive_count, spanish, setup, overflow;
-    char version[48];
+    int busy, done, total, group, groups;
+    char phase[24], drive[64], title[128];
+} activity_info;
+
+typedef struct {
+    int ps4mount_installed, ps4mount_autorun, coexist_ack, can_ack, auto_register_blocked;
+    char detected[32];
+} coexist_info;
+
+typedef struct {
+    int count, drive_count, spanish, setup, overflow, db_corrupt;
+    char version[48], db_corrupt_reason[160];
+    activity_info activity;
+    coexist_info coexist;
     drive drives[DRIVE_LIMIT];
     game games[GAME_LIMIT];
 } library;
@@ -30,10 +42,14 @@ typedef struct {
     int organize, internal, dlc_mode, dlc_big, language, autorun, batch, batch_size, klog;
 } settings;
 
+enum { API_ERR_NONE = 0, API_ERR_SOCKET = 1, API_ERR_CONNECT = 2, API_ERR_EXCHANGE = 3 };
+
 typedef struct {
     int status;
     size_t size;
     char *body;
+    int err_stage;
+    int err_no;
 } response;
 
 enum { API_PORT = 8780 };
@@ -46,6 +62,8 @@ int api_library(const response *res, library *out);
 int api_settings(const response *res, settings *out);
 int api_result(const response *res, char *message, size_t size);
 int api_scan_active(const response *res);
+int api_status(const response *res, activity_info *act, coexist_info *cx, int *db_corrupt,
+               char *db_reason, size_t db_reason_cap);
 
 enum { DOWNLOAD_LIMIT = 32 };
 

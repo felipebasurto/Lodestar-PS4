@@ -60,6 +60,9 @@ typedef struct {
     int held, wheel, wheel_at; /* held: thousandths of the hold; wheel_at: -1 before pointing */
     const downloads *links;
     const destinations *dests;
+    const activity_info *activity;
+    const coexist_info *coexist;
+    int db_corrupt, coexist_prompt;
     int links_ready, dest_ready, dest, link_writing, waiting;
     int loading_library, loading_links, loading_config, loading_destinations;
     const char *query, *feedback, *entered_url, *local_url;

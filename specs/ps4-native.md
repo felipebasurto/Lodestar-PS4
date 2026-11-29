@@ -337,7 +337,7 @@ socket error handling (`test/sdkcheck.sh`).
 Source: firmware 14.00 rc.3 hardware incident (2026-11-27): a duplicate Lodestar load reported that PS4Mount
 was running because both share port 9032.
 
-### P4N-32: PS4Mount coexistence guard blocks automatic library registration
+### P4N-32: PS4Mount coexistence guard blocks automatic library registration until confirmed or AutoRun is disabled
 Lodestar detects read-only whether PS4Mount (`Vld439/PS4Mount-PS4`) is installed or enabled in GoldHEN
 AutoRun: payload files `ps4mount-ps4.bin` / `ps4mount-ps4.elf` under `/data/GoldHEN/payloads` or
 `/data/payloads` (real files >= 4 KiB with ELF or payload magic), installed panel/shortcut directories
@@ -346,14 +346,17 @@ line in `/data/GoldHEN/payloads.ini`. Leftover `/data/ps4mount` or `/system_data
 recorded as `ps4mount_state` for visibility without tripping the block, because Lodestar never deletes
 PS4Mount files (P4N-27).
 
-While PS4Mount is installed or active in AutoRun, Lodestar holds automatic registration, version-mismatch
-re-registration, and `migrate_organized` library moves so it does not re-register or move `<drive>/ps4/<TID>`
-titles already managed by PS4Mount. An explicit single-title Add (`POST /api/mount?title_id=<TID>`) from
-the panel remains allowed for that requested title alone. Lodestar emits a Spanish/English notice and
-exposes the read-only `coexist` object in `GET /api/status` and `GET /api/games`.
+While PS4Mount is enabled in GoldHEN AutoRun (`ps4mount_autorun`), automatic registration, version-mismatch
+re-registration and `migrate_organized` remain strictly blocked and cannot be bypassed by configuration.
+When PS4Mount is only installed on disk without AutoRun, automatic registration is held until the user either
+removes PS4Mount or explicitly confirms switching to Lodestar (`coexist_ack=1`, persisted in `/data/lodestar/config.txt`
+via `POST /api/config`). An explicit single-title Add (`POST /api/mount?title_id=<TID>`) from
+the panel remains allowed for that requested title alone while blocked. Lodestar emits a Spanish/English notice and
+exposes the read-only `coexist` object (`ps4mount_installed`, `ps4mount_autorun`, `ps4mount_state`, `coexist_ack`,
+`can_ack`, `auto_register_blocked`, `detected`, `reasons`) in `GET /api/status` and `GET /api/games`.
 Check: test (keep bar 2: data/system safety; keep bar 5: cross-product conflict). Test: `test/env_test.c`,
-`test/web/panel.test.js`; compile boundary `test/sdkcheck.sh`.
-Source: environment coexistence hazard review (`hazards/environment`), 2026-11-27.
+`test/panel_app_test.c`, `test/web/panel.test.js`; compile boundary `test/sdkcheck.sh`.
+Source: environment coexistence hazard review (`hazards/environment`), 2026-11-27; owner UX transition request, 2026-11-29.
 
 ### P4N-33: settings save writes atomically before clearing first-start setup
 `config_save()` writes `/data/lodestar/config.txt` atomically through `write_file()` (`durable_replace`,

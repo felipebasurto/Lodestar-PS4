@@ -150,8 +150,20 @@ int coexist_ps4mount_installed(const coexist_state_t *s) {
     return s && (s->ps4mount_payload || s->ps4mount_app || s->ps4mount_shortcut);
 }
 
+int coexist_block_auto_register_ack(const coexist_state_t *s, int ack) {
+    if (!s)
+        return 0;
+    if (s->ps4mount_autorun)
+        return 1;
+    return coexist_ps4mount_installed(s) && !ack;
+}
+
 int coexist_block_auto_register(const coexist_state_t *s) {
-    return s && (coexist_ps4mount_installed(s) || s->ps4mount_autorun);
+    return coexist_block_auto_register_ack(s, 0);
+}
+
+int coexist_can_ack(const coexist_state_t *s, int ack) {
+    return s && !s->ps4mount_autorun && coexist_ps4mount_installed(s) && !ack;
 }
 
 int coexist_title_register_allowed(int block, const char *tid, const char *manual_tid) {
@@ -164,7 +176,7 @@ int coexist_migrate_allowed(int organize, int db_corrupt, int coexist_block) {
     return !organize && !db_corrupt && !coexist_block;
 }
 
-size_t coexist_format_json(const coexist_state_t *s, char *out, size_t cap) {
+size_t coexist_format_json_ack(const coexist_state_t *s, int ack, char *out, size_t cap) {
     if (!out || !cap)
         return 0;
     coexist_state_t z;
@@ -172,7 +184,9 @@ size_t coexist_format_json(const coexist_state_t *s, char *out, size_t cap) {
     if (!s)
         s = &z;
     int installed = coexist_ps4mount_installed(s);
-    int blocked = coexist_block_auto_register(s);
+    int blocked = coexist_block_auto_register_ack(s, ack);
+    int can_ack = coexist_can_ack(s, ack);
+    const char *detected = (installed || s->ps4mount_autorun) ? "PS4Mount" : "";
     const char *reasons[4];
     int nr = 0;
     if (s->ps4mount_payload)
@@ -192,8 +206,14 @@ size_t coexist_format_json(const coexist_state_t *s, char *out, size_t cap) {
     }
     int n = snprintf(out, cap,
                      "{\"ps4mount_installed\":%s,\"ps4mount_autorun\":%s,\"ps4mount_state\":%s,"
-                     "\"auto_register_blocked\":%s,\"reasons\":[%s]}",
+                     "\"coexist_ack\":%s,\"can_ack\":%s,\"auto_register_blocked\":%s,"
+                     "\"detected\":\"%s\",\"reasons\":[%s]}",
                      installed ? "true" : "false", s->ps4mount_autorun ? "true" : "false",
-                     s->ps4mount_state ? "true" : "false", blocked ? "true" : "false", rbuf);
+                     s->ps4mount_state ? "true" : "false", ack ? "true" : "false",
+                     can_ack ? "true" : "false", blocked ? "true" : "false", detected, rbuf);
     return n > 0 && (size_t)n < cap ? (size_t)n : 0;
+}
+
+size_t coexist_format_json(const coexist_state_t *s, char *out, size_t cap) {
+    return coexist_format_json_ack(s, 0, out, cap);
 }

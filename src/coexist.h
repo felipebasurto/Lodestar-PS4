@@ -27,6 +27,8 @@ void coexist_probe(const coexist_paths_t *paths, coexist_state_t *out);
 
 int coexist_ps4mount_installed(const coexist_state_t *s);
 int coexist_block_auto_register(const coexist_state_t *s);
+int coexist_block_auto_register_ack(const coexist_state_t *s, int ack);
+int coexist_can_ack(const coexist_state_t *s, int ack);
 
 /* REG-12: while block is active, only an explicitly requested manual Add title may register. */
 int coexist_title_register_allowed(int block, const char *tid, const char *manual_tid);
@@ -37,3 +39,4 @@ int coexist_migrate_allowed(int organize, int db_corrupt, int coexist_block);
 /* Writes the JSON object for the "coexist" field in /api/status and /api/games.
  * Returns number of bytes written (excluding NUL), or 0 on error. */
 size_t coexist_format_json(const coexist_state_t *s, char *out, size_t cap);
+size_t coexist_format_json_ack(const coexist_state_t *s, int ack, char *out, size_t cap);

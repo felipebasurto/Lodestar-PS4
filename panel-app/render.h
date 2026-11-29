@@ -39,6 +39,9 @@ typedef struct {
     char feedback[384];
     char local_url[48];
     char entered_url[2048];
+    activity_info activity;
+    coexist_info coexist;
+    int db_corrupt, coexist_prompt;
     settings config;
     int slot_count;
     panel_slot_span slots[PANEL_VISIBLE_ROWS];

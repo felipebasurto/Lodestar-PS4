@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #pragma once
 #include <stddef.h>
+#include <stdint.h>
 #include <sys/types.h>
 
 size_t sceKernelGetDirectMemorySize(void);
@@ -10,6 +11,7 @@ int sceKernelMapDirectMemory(void **addr, size_t len, int prot, int flags, off_t
 int sceKernelReleaseDirectMemory(off_t start, size_t len);
 int sceKernelMunmap(void *addr, size_t len);
 int sceKernelUsleep(unsigned int microseconds);
+uint64_t sceKernelGetProcessTime(void);
 
 enum {
     ORBIS_KERNEL_WC_GARLIC = 3,

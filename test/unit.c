@@ -428,6 +428,46 @@ static void test_pkg_reader(void) {
     CHECK(sizeof(pkg_t) < 512);
     CHECK(sizeof(sfo_t) < 20480);
     unlink(p);
+
+    /* PKG-5: license-only add-on (0x1c, no PFS) with 0x430 == 0 derives size from 0x20 + 0x28. */
+    uint8_t h[0x438] = {0};
+    h[0x77] = 0x1c;
+    put_be64(h + 0x20, 0x2000);
+    put_be64(h + 0x28, 0xae000);
+    CHECK(pkg_declared_size(h, sizeof(h)) == 0xb0000);
+    /* Non-0x1c with 0x430 == 0 stays 0 (damaged). */
+    h[0x77] = 0x1b;
+    CHECK(pkg_declared_size(h, sizeof(h)) == 0);
+    /* 0x1c with invalid body_offset or overflow stays 0. */
+    h[0x77] = 0x1c;
+    put_be64(h + 0x20, 0x1000);
+    CHECK(pkg_declared_size(h, sizeof(h)) == 0);
+    put_be64(h + 0x20, 0x2000);
+    put_be64(h + 0x28, UINT64_MAX);
+    CHECK(pkg_declared_size(h, sizeof(h)) == 0);
+    /* End-to-end pkg_open on a 0x1c add-on whose 0x430 header field is 0. */
+    snprintf(p, sizeof(p), "%s/bo2dlc.pkg", root);
+    make_pkg(p, "UP0002-CUSA57548_00-CODBO2SEASONPASS", "ac", 0, 1, 0, 0x4000);
+    {
+        FILE *f = fopen(p, "r+b");
+        CHECK(f != NULL);
+        if (f) {
+            uint8_t ct = 0x1c, z16[16] = {0}, b16[16] = {0};
+            put_be64(b16, 0x2000);
+            put_be64(b16 + 8, 0x2000);
+            fseek(f, 0x20, SEEK_SET);
+            fwrite(b16, 1, 16, f);
+            fseek(f, 0x77, SEEK_SET);
+            fwrite(&ct, 1, 1, f);
+            fseek(f, 0x410, SEEK_SET);
+            fwrite(z16, 1, 16, f);
+            fclose(f);
+        }
+    }
+    CHECK(pkg_open(&pkg, p) == 0);
+    CHECK(pkg.content_type == 0x1c && pkg.pkg_size == 0x4000);
+    pkg_close(&pkg);
+    unlink(p);
     rmdir(root);
 }
 

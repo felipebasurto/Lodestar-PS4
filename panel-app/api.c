@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "api.h"
+#include "clock.h"
 #include "../src/json.h"
 
 #include <errno.h>
@@ -10,8 +11,11 @@
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
+#if !defined(__has_include) || __has_include(<sys/ioctl.h>)
+#include <sys/ioctl.h>
+#endif
 #include <sys/socket.h>
-#include <time.h>
+#include <sys/time.h>
 #include <unistd.h>
 
 #ifdef PANEL_HOST_TEST
@@ -21,14 +25,29 @@ extern int panel_host_api_port(void);
 #define API_CONNECT_PORT API_PORT
 #endif
 
-static int64_t now_ms(void) {
-    struct timespec t;
-    clock_gettime(CLOCK_MONOTONIC, &t);
-    return (int64_t)t.tv_sec * 1000 + t.tv_nsec / 1000000;
-}
+static int64_t now_ms(void) { return panel_mono_ms(); }
 
 static int stopped(const int *stop) {
     return stop && __atomic_load_n(stop, __ATOMIC_ACQUIRE);
+}
+
+static int set_nonblocking(int fd) {
+#if defined(PANEL_PS4)
+    int nb = 1;
+    if (setsockopt(fd, SOL_SOCKET, 0x1200, &nb, sizeof(nb)) == 0)
+        return 1;
+#endif
+#ifdef FIONBIO
+    int one = 1;
+    if (ioctl(fd, FIONBIO, &one) == 0)
+        return 1;
+#endif
+    int flags = fcntl(fd, F_GETFL, 0);
+    if (flags >= 0 && fcntl(fd, F_SETFL, flags | O_NONBLOCK) == 0)
+        return 1;
+    if (fcntl(fd, F_SETFL, O_NONBLOCK) == 0)
+        return 1;
+    return 0;
 }
 
 static int wait_io(int fd, short events, int64_t until, const int *stop) {
@@ -57,7 +76,7 @@ static int send_all(int fd, const char *p, size_t size, int64_t until, const int
 #endif
     while (size && wait_io(fd, POLLOUT, until, stop)) {
         ssize_t n = send(fd, p, size, flags);
-        if (n < 0 && (errno == EAGAIN || errno == EINTR))
+        if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR))
             continue;
         if (n <= 0)
             break;
@@ -70,7 +89,7 @@ static int send_all(int fd, const char *p, size_t size, int64_t until, const int
 static ssize_t receive(int fd, char *buf, size_t size, int64_t until, const int *stop) {
     while (wait_io(fd, POLLIN, until, stop)) {
         ssize_t n = recv(fd, buf, size, 0);
-        if (n >= 0 || (errno != EAGAIN && errno != EINTR))
+        if (n >= 0 || (errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR))
             return n;
     }
     return -1;
@@ -160,25 +179,50 @@ response api_request_ex(const char *path, const char *form, size_t limit, int ti
         return (response){0};
     int fd = socket(AF_INET, SOCK_STREAM, 0);
     if (fd < 0)
-        return (response){0};
+        return (response){.err_stage = API_ERR_SOCKET, .err_no = errno};
 #ifdef SO_NOSIGPIPE
     int yes = 1;
     setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &yes, sizeof(yes));
 #endif
-    struct sockaddr_in loopback = {
-        .sin_family = AF_INET, .sin_port = htons((uint16_t)API_CONNECT_PORT), .sin_addr.s_addr = htonl(INADDR_LOOPBACK)
-    };
+    struct timeval tv = {.tv_sec = 0, .tv_usec = 100000};
+    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+    setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+
+    struct sockaddr_in loopback;
+    memset(&loopback, 0, sizeof(loopback));
+    loopback.sin_family = AF_INET;
+    loopback.sin_port = htons((uint16_t)API_CONNECT_PORT);
+    loopback.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+
     response res = {0};
-    int flags = fcntl(fd, F_GETFL, 0);
-    if (flags >= 0 && fcntl(fd, F_SETFL, flags | O_NONBLOCK) == 0) {
-        int rc = connect(fd, (struct sockaddr *)&loopback, sizeof(loopback));
-        if (rc < 0 && errno == EINPROGRESS && wait_io(fd, POLLOUT, now_ms() + 1000, stop)) {
+    int nonblock = set_nonblocking(fd);
+    int rc = connect(fd, (struct sockaddr *)&loopback, sizeof(loopback));
+    int conn_err = rc < 0 ? errno : 0;
+    if (rc < 0 && nonblock && (conn_err == EINPROGRESS || conn_err == EWOULDBLOCK)) {
+        if (wait_io(fd, POLLOUT, now_ms() + 1000, stop)) {
             int error = 0;
             socklen_t len = sizeof(error);
-            rc = getsockopt(fd, SOL_SOCKET, SO_ERROR, &error, &len) || error ? -1 : 0;
+            if (getsockopt(fd, SOL_SOCKET, SO_ERROR, &error, &len) == 0 && error == 0) {
+                rc = 0;
+                conn_err = 0;
+            } else {
+                rc = -1;
+                conn_err = error ? error : errno;
+            }
+        } else {
+            rc = -1;
+            conn_err = ETIMEDOUT;
         }
-        if (!rc && !stopped(stop))
-            res = api_exchange_ex(fd, path, form, limit, timeout_ms, stop);
+    }
+    if (!rc && !stopped(stop)) {
+        res = api_exchange_ex(fd, path, form, limit, timeout_ms, stop);
+        if (!res.status) {
+            res.err_stage = API_ERR_EXCHANGE;
+            res.err_no = errno;
+        }
+    } else if (rc < 0) {
+        res.err_stage = API_ERR_CONNECT;
+        res.err_no = conn_err;
     }
     close(fd);
     return res;
@@ -225,6 +269,43 @@ static enum game_state parse_state(const char *value) {
     return UNKNOWN;
 }
 
+static void parse_activity_obj(jv_t root, activity_info *out) {
+    if (!out)
+        return;
+    memset(out, 0, sizeof(*out));
+    jv_t act;
+    if (jv_get(root, "activity", &act))
+        return;
+    jv_get_string(act, "phase", out->phase, sizeof(out->phase));
+    out->busy = boolean(act, "busy", out->phase[0] != 0);
+    if (out->phase[0] != 0)
+        out->busy = 1;
+    jv_get_string(act, "drive", out->drive, sizeof(out->drive));
+    jv_get_string(act, "title", out->title, sizeof(out->title));
+    out->done = (int)jv_get_int(act, "done", 0);
+    out->total = (int)jv_get_int(act, "total", 0);
+    out->group = (int)jv_get_int(act, "group", 0);
+    out->groups = (int)jv_get_int(act, "groups", 0);
+}
+
+static void parse_coexist_obj(jv_t root, coexist_info *out) {
+    if (!out)
+        return;
+    memset(out, 0, sizeof(*out));
+    jv_t cx;
+    if (jv_get(root, "coexist", &cx))
+        return;
+    out->ps4mount_installed = boolean(cx, "ps4mount_installed", 0);
+    out->ps4mount_autorun = boolean(cx, "ps4mount_autorun", 0);
+    out->coexist_ack = boolean(cx, "coexist_ack", 0);
+    out->auto_register_blocked = boolean(cx, "auto_register_blocked", 0);
+    out->can_ack = boolean(cx, "can_ack",
+                           out->auto_register_blocked && out->ps4mount_installed && !out->ps4mount_autorun && !out->coexist_ack);
+    jv_get_string(cx, "detected", out->detected, sizeof(out->detected));
+    if (!out->detected[0] && (out->ps4mount_installed || out->ps4mount_autorun))
+        snprintf(out->detected, sizeof(out->detected), "PS4Mount");
+}
+
 int api_library(const response *res, library *out) {
     jv_t root, games, drives, row;
     if (object(res, 200, &root) || jv_get(root, "games", &games) || games.n < 2 ||
@@ -234,7 +315,11 @@ int api_library(const response *res, library *out) {
     jv_get_string(root, "lang", lang, sizeof(lang));
     out->spanish = !strcmp(lang, "es");
     out->setup = boolean(root, "setup", 0);
+    out->db_corrupt = boolean(root, "db_corrupt", 0);
+    jv_get_string(root, "db_corrupt_reason", out->db_corrupt_reason, sizeof(out->db_corrupt_reason));
     jv_get_string(root, "version", out->version, sizeof(out->version));
+    parse_activity_obj(root, &out->activity);
+    parse_coexist_obj(root, &out->coexist);
 
     if (!jv_get(root, "drives", &drives)) {
         for (; out->drive_count < DRIVE_LIMIT && !jv_array_next(&drives, &row); out->drive_count++) {
@@ -310,6 +395,22 @@ int api_scan_active(const response *res) {
         jv_get_string(activity, "phase", phase, sizeof(phase)))
         return -1;
     return *phase != 0;
+}
+
+int api_status(const response *res, activity_info *act, coexist_info *cx, int *db_corrupt,
+               char *db_reason, size_t db_reason_cap) {
+    jv_t root, activity;
+    if (object(res, 200, &root) || jv_get(root, "activity", &activity))
+        return -1;
+    parse_activity_obj(root, act);
+    parse_coexist_obj(root, cx);
+    if (db_corrupt)
+        *db_corrupt = boolean(root, "db_corrupt", 0);
+    if (db_reason && db_reason_cap) {
+        db_reason[0] = 0;
+        jv_get_string(root, "db_corrupt_reason", db_reason, db_reason_cap);
+    }
+    return 0;
 }
 
 int api_downloads(const response *res, downloads *out) {

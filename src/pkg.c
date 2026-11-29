@@ -64,6 +64,21 @@ static int unwrap_key3(pkg_t *pkg) {
     return 0;
 }
 
+uint64_t pkg_declared_size(const uint8_t *header, size_t len) {
+    if (!header || len < 0x438)
+        return 0;
+    uint64_t sz = be64(header + 0x430);
+    if (sz)
+        return sz;
+    if (header[0x77] == 0x1c && be64(header + 0x410) == 0 && be64(header + 0x418) == 0) {
+        uint64_t body_off = be64(header + 0x20);
+        uint64_t body_size = be64(header + 0x28);
+        if (body_off >= 0x2000 && body_size > 0 && body_off <= UINT64_MAX - body_size)
+            return body_off + body_size;
+    }
+    return 0;
+}
+
 int pkg_open(pkg_t *pkg, const char *path) {
     memset(pkg, 0, sizeof(*pkg));
     pkg->fd = open(path, O_RDONLY);
@@ -98,7 +113,7 @@ int pkg_open(pkg_t *pkg, const char *path) {
     memcpy(pkg->title_id, pkg->content_id + 7, 9);
     pkg->pfs_offset = be64(header + 0x410);
     pkg->pfs_size = be64(header + 0x418);
-    pkg->pkg_size = be64(header + 0x430);
+    pkg->pkg_size = pkg_declared_size(header, sizeof(header));
     memcpy(pkg->digest, header + 0xfe0, 32);
     uint32_t count = be32(header + 0x10), table = be32(header + 0x18);
     if (count > PKG_MAX_ENTRIES)

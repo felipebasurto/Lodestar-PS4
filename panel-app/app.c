@@ -284,6 +284,17 @@ void panel_app_destroy(panel_app *app) {
     }
 }
 
+static void sync_coexist_state(panel_app *app, const coexist_info *cx) {
+    app->coexist = *cx;
+    if (cx->auto_register_blocked) {
+        if (!app->coexist_dismissed)
+            app->coexist_prompt = 1;
+    } else {
+        app->coexist_prompt = 0;
+        app->coexist_dismissed = 0;
+    }
+}
+
 static void accept_reply(panel_app *app, int64_t now) {
     if (!app->sync_ready)
         return;
@@ -303,8 +314,13 @@ static void accept_reply(panel_app *app, int64_t now) {
     }
 
     if (app->log && (r.kind != TASK_ART || !r.cover.pixels)) {
-        applog_write(app->log, "api", "done kind=%s ok=%d status=%d ms=%lld",
-                     panel_task_name(r.kind), r.ok, r.http_status, (long long)r.elapsed_ms);
+        if (!r.ok && !r.http_status && r.err_stage)
+            applog_write(app->log, "api", "done kind=%s ok=%d status=%d err=%d/%d ms=%lld",
+                         panel_task_name(r.kind), r.ok, r.http_status, r.err_stage, r.err_no,
+                         (long long)r.elapsed_ms);
+        else
+            applog_write(app->log, "api", "done kind=%s ok=%d status=%d ms=%lld",
+                         panel_task_name(r.kind), r.ok, r.http_status, (long long)r.elapsed_ms);
     }
 
     app->dirty = 1;
@@ -320,6 +336,13 @@ static void accept_reply(panel_app *app, int64_t now) {
             app->catalog = r.catalog;
             r.catalog = NULL;
             app->spanish = app->catalog->spanish;
+            app->activity = app->catalog->activity;
+            app->db_corrupt = app->catalog->db_corrupt;
+            snprintf(app->db_corrupt_reason, sizeof(app->db_corrupt_reason), "%s",
+                     app->catalog->db_corrupt_reason);
+            sync_coexist_state(app, &app->catalog->coexist);
+            if (app->activity.busy)
+                app->scan_seen = 1;
             app->catalog_gen++;
             rebuild(app, keep);
             app->library_at = now + (app->catalog->setup ? 30000 : 45000);
@@ -331,20 +354,36 @@ static void accept_reply(panel_app *app, int64_t now) {
                 applog_write(app->log, "api", "catalog count=%d visible=%d setup=%d",
                              app->catalog->count, app->visible_count, app->catalog->setup);
         }
-        app->refresh_at = now + (!app->online ? 3000 : app->scan_until ? 1000 : 15000);
+        app->refresh_at = now + (!app->online ? 3000 : (app->scan_until || app->activity.busy) ? 1000 : 15000);
         break;
-    case TASK_STATUS:
-        if (app->scan_until && (now >= app->scan_until || (!r.ok && app->scan_seen))) {
-            app->scan_until = 0;
-            if (!app->pending_read.kind)
-                queue_read(app, (panel_request){.kind = TASK_LOAD});
-        }
-        if (r.ok >= 0)
-            app->scan_seen = r.ok;
-        if (r.ok < 0)
+    case TASK_STATUS: {
+        int was_busy = app->activity.busy;
+        if (r.ok >= 0) {
+            app->activity = r.activity;
+            if (r.ok > 0)
+                app->activity.busy = 1;
+            app->db_corrupt = r.db_corrupt;
+            snprintf(app->db_corrupt_reason, sizeof(app->db_corrupt_reason), "%s", r.db_corrupt_reason);
+            sync_coexist_state(app, &r.coexist);
+        } else {
             app->online = 0;
-        app->refresh_at = now + (app->scan_until ? 1000 : 15000);
+            memset(&app->activity, 0, sizeof(app->activity));
+        }
+        int now_busy = r.ok > 0 || app->activity.busy;
+        if (r.ok >= 0 && !now_busy &&
+            (was_busy || (app->scan_until && (now >= app->scan_until || app->scan_seen)))) {
+            app->scan_until = 0;
+            app->scan_seen = 0;
+            if (!app->pending_read.kind)
+                queue_read(app, (panel_request){.kind = TASK_LOAD, .path = "/api/games"});
+        } else if (r.ok >= 0) {
+            app->scan_seen = now_busy;
+            if (app->scan_until && now >= app->scan_until && !now_busy)
+                app->scan_until = 0;
+        }
+        app->refresh_at = now + ((app->scan_until || app->activity.busy) ? 1000 : 15000);
         break;
+    }
     case TASK_LINKS:
         app->links_ready = r.ok;
         if (r.ok) {
@@ -425,8 +464,10 @@ static void accept_reply(panel_app *app, int64_t now) {
         if (r.ok) {
             app->online = 1;
             app->config_ready = 0;
+            app->coexist_prompt = 0;
+            app->coexist_dismissed = 0;
             app->page = LIBRARY;
-            queue_read(app, (panel_request){.kind = TASK_LOAD});
+            queue_read(app, (panel_request){.kind = TASK_LOAD, .path = "/api/games"});
         }
         break;
     default:
@@ -673,7 +714,12 @@ static void settings_input(panel_app *app, uint32_t buttons) {
 
 static void library_input(panel_app *app, uint32_t buttons, int64_t now) {
     if (buttons & PANEL_BTN_CIRCLE) {
-        if (*app->query) {
+        if (app->coexist_prompt) {
+            app->coexist_prompt = 0;
+            app->coexist_dismissed = 1;
+            if (app->log)
+                applog_write(app->log, "input", "coexist prompt dismissed");
+        } else if (*app->query) {
             const game *g = panel_app_focused(app);
             char keep[10] = "";
             if (g)
@@ -693,6 +739,15 @@ static void library_input(panel_app *app, uint32_t buttons, int64_t now) {
     if (!app->online) {
         if ((buttons & PANEL_BTN_CROSS) && !writing(app))
             queue_read(app, (panel_request){.kind = TASK_LOAD, .path = "/api/games"});
+        return;
+    }
+    if (app->coexist_prompt) {
+        if ((buttons & PANEL_BTN_CROSS) && app->coexist.can_ack && !writing(app)) {
+            say(app, tr(app, "Switching to Lodestar…", "Activando Lodestar…"), now);
+            if (app->log)
+                applog_write(app->log, "input", "coexist_ack confirm");
+            queue_write(app, (panel_request){.kind = TASK_SAVE, .path = "/api/config", .form = "coexist_ack=1"});
+        }
         return;
     }
     if (buttons & (PANEL_BTN_L1 | PANEL_BTN_R1)) {
@@ -982,6 +1037,10 @@ void panel_app_build_view(const panel_app *app, int64_t now, panel_view *out) {
     out->wheel_at = app->wheel_at;
     out->links = &app->links;
     out->dests = &app->dests;
+    out->activity = &app->activity;
+    out->coexist = &app->coexist;
+    out->db_corrupt = app->db_corrupt;
+    out->coexist_prompt = app->coexist_prompt;
     out->links_ready = app->links_ready;
     out->dest_ready = app->dest_ready;
     out->dest = app->dest;
