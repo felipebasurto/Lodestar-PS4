@@ -86,7 +86,9 @@ jobs:
         run: PS4_PAYLOAD_SDK="$HOME/ps4-payload-sdk" bash build.sh
 
       - name: rereg recovery payload
-        run: make -C tools/rereg PS4_PAYLOAD_SDK="$HOME/ps4-payload-sdk"
+        run: |
+          make -C tools/rereg PS4_PAYLOAD_SDK="$HOME/ps4-payload-sdk"
+          cp tools/rereg/rereg.elf build/rereg.elf
 
       - name: Panel app pkg
         run: |
@@ -95,7 +97,7 @@ jobs:
           cp build/panel-app/IV0000-LODS00001_00-LODESTARPANEL000.pkg build/lodestar-panel.pkg
 
       - name: Checksum
-        run: cd build && sha256sum lodestar-ps4.elf lodestar-ps4.bin lodestar-panel.pkg > lodestar-ps4.sha256
+        run: cd build && sha256sum lodestar-ps4.elf lodestar-ps4.bin lodestar-panel.pkg rereg.elf > lodestar-ps4.sha256
 
       - uses: actions/upload-artifact@v4
         with:
@@ -105,6 +107,7 @@ jobs:
             build/lodestar-ps4.bin
             build/lodestar-panel.pkg
             build/lodestar-ps4.sha256
+            build/rereg.elf
           if-no-files-found: error
 
   release:
@@ -147,7 +150,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "${GITHUB_REF_NAME}" lodestar-ps4.elf lodestar-ps4.bin lodestar-panel.pkg lodestar-ps4.sha256 lodestar-extension.zip \
+          gh release create "${GITHUB_REF_NAME}" lodestar-ps4.elf lodestar-ps4.bin lodestar-panel.pkg lodestar-ps4.sha256 lodestar-extension.zip rereg.elf \
             --repo "${GITHUB_REPOSITORY}" \
             --title "Lodestar-PS4 ${GITHUB_REF_NAME#v}" \
             --notes-file notes.md \

@@ -2,6 +2,46 @@
 
 Lodestar (PS4Mount PS4 before 2.0.0) began as a PS4-only port of [PS4Mount](https://github.com/gasb07/ps4mount) by gasb07 (PS5); its versions start again at 0.1.0. The history of the original is in its project and in this repository's git history.
 
+## 3.1.0-rc.4
+
+**Test release.** Host tests, the SDK compile check and the panel tests pass, but **this build has not been tried on a real PS4 yet**. Keep a version that works for you. This release exists because rc.3's first-start flow was unsafe: the panel app could open with no valid user, crash on exit, and the first-start countdown could register the whole USB library at once. All three are fixed and guarded.
+
+1. Load `lodestar-ps4.bin` with GoldHEN (use the `.elf` if your loader takes ELF).
+2. Install `lodestar-panel.pkg` with GoldHEN's Package Installer.
+3. Open **Lodestar** on the PS4, or the address in the startup notification on a network you trust. [User guide](https://github.com/felipebasurto/Lodestar-PS4/blob/v3.1.0-rc.4/docs/guide.md).
+
+**First start no longer registers anything on its own.** Nothing is registered until you save the settings yourself, and the panel app only opens with a valid, confirmed signed-in user — never a fallback user. There is no countdown that applies defaults unattended.
+
+**Database-corruption guardrails.** If the console reports database corruption (`app.db-corrupt` or a kernel-log line), any registration in progress aborts and nothing more is queued. Registration also refuses to start while a corruption marker exists, and the panel explains the state. Lodestar keeps its own inventory in `/data/lodestar` instead of trusting the system database blindly.
+
+**The PS4 app exits cleanly.** It now leaves through the system loader instead of returning from `main`, which caused the crashes, and it shuts down its worker and logging in a bounded way.
+
+**Safer writes and coexistence.** Settings are written atomically, boot registration and unmasking failures are handled fail-closed, and auto-registration and migration hold off while PS4Mount is present.
+
+**Smoother menus.** The PS4 app redraws only what changes, caches scaled artwork and masks, remembers menu positions, accelerates held directions with hysteresis on the sticks, and paces frames. The web panel picks covers in constant time, moves across the grid faster, and keeps scroll and focus when going back.
+
+**Recovery tool.** `rereg.elf` re-registers games whose files are still in `/user/app` after the console rebuilds its database, using the system's own installer call — it never writes to system databases. See `tools/rereg/README.md`.
+
+**Español**
+
+**Versión de prueba.** Pasan las pruebas de host, la compilación contra el SDK y las del panel, pero **esta compilación aún no se ha probado en una PS4 real**. Guarda una versión que te funcione. Esta versión existe porque el primer arranque de rc.3 no era seguro: la app podía abrirse sin usuario válido, fallar al cerrarse, y la cuenta atrás del primer arranque podía registrar toda la biblioteca del USB de golpe. Las tres cosas están arregladas y vigiladas.
+
+1. Carga `lodestar-ps4.bin` con GoldHEN (usa el `.elf` si tu cargador trabaja con ELF).
+2. Instala `lodestar-panel.pkg` con el instalador de paquetes de GoldHEN.
+3. Abre **Lodestar** en la PS4, o la dirección del aviso de arranque desde una red de confianza. [Guía de uso](https://github.com/felipebasurto/Lodestar-PS4/blob/v3.1.0-rc.4/docs/guia.md).
+
+**El primer arranque ya no registra nada por sí solo.** No se registra nada hasta que guardas los ajustes tú mismo, y la app solo se abre con un usuario válido y confirmado — nunca un usuario de reserva. No hay cuenta atrás que aplique los valores por defecto sin nadie delante.
+
+**Guardarraíles de corrupción de base de datos.** Si la consola informa de corrupción (`app.db-corrupt` o una línea del registro del kernel), cualquier registro en curso se aborta y no se encola nada más. El registro también se niega a arrancar mientras exista un marcador de corrupción, y el panel explica el estado. Lodestar lleva su propio inventario en `/data/lodestar` en lugar de fiarse a ciegas de la base del sistema.
+
+**La app de PS4 se cierra bien.** Ahora sale a través del cargador del sistema en lugar de volver de `main`, que era lo que causaba los cuelgues, y apaga su tarea en segundo plano y su registro de forma acotada.
+
+**Escrituras y convivencia más seguras.** Los ajustes se escriben atómicamente, los fallos del arranque y del desenmascaramiento se tratan con cierre seguro, y el registro automático y la migración se contienen mientras PS4Mount esté presente.
+
+**Menús más fluidos.** La app de PS4 redibuja solo lo que cambia, guarda en caché las carátulas escaladas y las máscaras, recuerda las posiciones de los menús, acelera las direcciones mantenidas con histéresis en los sticks y pauta los fotogramas. El panel web elige carátulas en tiempo constante, se mueve más rápido por la rejilla y conserva el scroll y el foco al volver atrás.
+
+**Herramienta de recuperación.** `rereg.elf` re-registra los juegos cuyos archivos siguen en `/user/app` después de que la consola reconstruya su base de datos, usando la propia llamada del instalador del sistema — nunca escribe en las bases del sistema. Ver `tools/rereg/README.md`.
+
 ## 3.1.0-rc.3
 
 **Test release.** Host tests, the SDK compile check and the panel tests pass, but **the new controls, the app and these notices have not been tried on a real PS4 yet**. Keep a version that works for you.
