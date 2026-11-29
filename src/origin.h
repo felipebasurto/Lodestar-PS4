@@ -20,6 +20,7 @@ int origin_find(const char *game_dir, const char *rel, char *orig, size_t n);
  * no longer matches and is picked up as usual. */
 int restored_add(const char *list, const char *rel, uint64_t size);
 int restored_has(const char *list, const char *rel, uint64_t size);
+int restored_count(const char *list);
 
 /* Joins an original path to a free name in its folder: "<root>/<orig>", or with " (1)",
  * " (2)"... before the extension when the name is taken. 0 when a free name was found. */

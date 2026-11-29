@@ -82,6 +82,15 @@ Check: read (kernel mount-table integration; pure ownership decisions remain cov
 `test/unit.c` › `test_mountplan`, and compile boundary by `test/sdkcheck.sh`).
 Source: scan performance audit after P4N-15.
 
+
+### MNT-8: an unreadable mount table is unknown, never zero layers
+`getfsstat` failure, allocation failure or a failed second read produce an unknown layer count. Destructive
+and mount-preparation decisions treat that state as fail-closed unknown (`-1`/refuse), never as proof that
+no layer exists.
+Check: test (kernel state boundary and data-loss safety). Test: `test/sysstate_test.c`; compile boundary
+`test/sdkcheck.sh`.
+Source: mount safety audit 2026-11-29.
+
 ## Non-goals
 
 - Unmounting mounts made by other payloads or by the user.

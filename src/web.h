@@ -7,7 +7,7 @@
 
 #define WEB_PORT 8780
 #define LODESTAR_PRODUCT "Lodestar"
-#define LODESTAR_VERSION "Lodestar 3.1.0-rc.5"
+#define LODESTAR_VERSION "Lodestar 3.1.0-rc.6"
 #define LODESTAR_API_VERSION 1
 
 /* Implemented by main.c for the web panel. */

@@ -75,6 +75,18 @@ typedef struct {
     uint64_t bytes_read;
 } pkg_t;
 
+/* Add-on delivery decision (P4N-25): dlc_mode 0=off, 1=external, 2=internal.
+ * Pure license-only (0x1c, !has_data) add-ons install via BGFT even in external mode
+ * when no 0x1b data pack shares the same add-on title ID, so addcont.db records them. */
+static inline int dlc_should_install(int dlc_mode, int dlc_big, int has_data, uint64_t pkg_size,
+                                     uint64_t install_max, int dtid_has_data) {
+    if (dlc_mode == 2)
+        return pkg_size <= install_max || dlc_big;
+    if (dlc_mode == 1)
+        return !has_data && pkg_size > 0 && pkg_size <= install_max && !dtid_has_data;
+    return 0;
+}
+
 /* Declared total package size from a >= 0x438-byte PKG header (PKG-5).
  * Normal packages carry it at 0x430; license-only add-ons (0x1c, no PFS) carry body_offset (0x20) + body_size (0x28). */
 uint64_t pkg_declared_size(const uint8_t *header, size_t len);

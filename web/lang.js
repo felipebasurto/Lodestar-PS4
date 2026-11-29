@@ -155,7 +155,8 @@ var LANGS = {
     'Another copy of this game is in use. Keep only one.': 'Se está usando otra copia de este juego. Deja solo una.',
     'Lodestar still has to add it. If it stays like this, check the log.': 'Lodestar todavía tiene que añadirlo. Si sigue así, mira el log.',
     'Installed the normal way. Lodestar leaves it alone.': 'Instalado de la forma normal. Lodestar no lo toca.',
-    'On {0}, which is not connected. Connect it to play.': 'En {0}, que no está conectado. Conéctalo para jugar.',
+    'On {0}, which is not connected. Check the drive cable/LED, reconnect it, or restart the PS4 if needed.':
+      'En {0}, que no está conectado. Revisa el cable o la luz del disco, reconéctalo o reinicia la PS4 si hace falta.',
     '{0} game(s)': '{0} juego(s)',
     'State': 'Estado',
     'Version': 'Versión',

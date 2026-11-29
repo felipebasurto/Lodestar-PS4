@@ -175,17 +175,42 @@ int jv_string(jv_t v, char *out, size_t n) {
                 }
                 cp = cp * 16 + (unsigned)h;
             }
+            if (cp >= 0xd800 && cp < 0xdc00) {
+                /* a high surrogate followed by its low one is one Unicode code point */
+                unsigned lo = 0;
+                int pair = 0;
+                if (i + 11 < v.n && v.p[i + 5] == '\\' && v.p[i + 6] == 'u') {
+                    pair = 1;
+                    for (int k = 7; k <= 10; k++) {
+                        int h = hexval(v.p[i + k]);
+                        if (h < 0) {
+                            pair = 0;
+                            break;
+                        }
+                        lo = lo * 16 + (unsigned)h;
+                    }
+                }
+                if (pair && lo >= 0xdc00 && lo < 0xe000) {
+                    cp = 0x10000 + ((cp - 0xd800) << 10) + (lo - 0xdc00);
+                    i += 6;
+                } else
+                    cp = '?';
+            } else if (cp >= 0xdc00 && cp < 0xe000)
+                cp = '?';
             i += 4;
-            /* UTF-8; a surrogate pair half becomes '?' (names here are titles) */
-            if (cp >= 0xd800 && cp < 0xe000)
-                PUT('?');
-            else if (cp < 0x80)
+            /* UTF-8 */
+            if (cp < 0x80)
                 PUT(cp);
             else if (cp < 0x800) {
                 PUT(0xc0 | (cp >> 6));
                 PUT(0x80 | (cp & 0x3f));
-            } else {
+            } else if (cp < 0x10000) {
                 PUT(0xe0 | (cp >> 12));
+                PUT(0x80 | ((cp >> 6) & 0x3f));
+                PUT(0x80 | (cp & 0x3f));
+            } else {
+                PUT(0xf0 | (cp >> 18));
+                PUT(0x80 | ((cp >> 12) & 0x3f));
                 PUT(0x80 | ((cp >> 6) & 0x3f));
                 PUT(0x80 | (cp & 0x3f));
             }

@@ -124,6 +124,10 @@ echo "== web panel server"
 $CC $FLAGS -Itest -o "$B/http_test" test/http_test.c test/stubs.c src/web.c src/lang.c src/build.c src/mem.c src/crypto.c -lpthread
 "$B/http_test"
 
+echo "== web panel peer authorization"
+$CC $FLAGS -Itest -o "$B/web_test" test/web_test.c test/stubs.c src/web.c src/lang.c src/build.c src/mem.c src/crypto.c -lpthread
+"$B/web_test"
+
 echo "== native panel API (PANEL-5) =="
 $CC $FLAGS -pthread -o "$B/panel_api_test" test/panel_api_test.c panel-app/api.c src/json.c
 "$B/panel_api_test"

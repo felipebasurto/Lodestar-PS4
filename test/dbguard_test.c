@@ -10,6 +10,7 @@
  *   - Operational inventory persistence under /data/lodestar (atomic write, round-trip, refuses priv/mms)
  */
 #include "dbguard.h"
+#include "delete.h"
 #include "inventory.h"
 
 #include <errno.h>
@@ -372,6 +373,13 @@ static void test_can_unmask_while_busy(void) {
     CHECK(dbguard_can_unmask(1, 0) == 1, "masked once AppInstallAll finished may unmask");
 }
 
+
+static void test_delete_window_remount_gate(void) {
+    CHECK(delete_window_remount_ok(1, 0) == 1, "ordinary managed title remounts when delete screen closes");
+    CHECK(delete_window_remount_ok(1, 1) == 0, "pending user delete is not remounted into the system uninstall");
+    CHECK(delete_window_remount_ok(0, 0) == 0, "unused managed slot stays untouched");
+}
+
 int main(void) {
     test_corrupt_marker_startup_and_midbatch();
     test_klog_corruption_during_registration();
@@ -380,6 +388,7 @@ int main(void) {
     test_can_unmask_while_busy();
     test_operational_inventory();
 
+    test_delete_window_remount_gate();
     printf("dbguard_test: %d passed, %d failed\n", g_pass, g_fail);
     return g_fail ? 1 : 0;
 }

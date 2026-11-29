@@ -448,6 +448,8 @@ static int header(rar5dec_t *d, const uint8_t *h, size_t n) {
         r = rend;
     }
     /* what comes out: the block cut before, this data, less a block cut at its end */
+    if (data > UINT64_MAX - d->ntail)
+        return fail(d, "an encrypted file of the archive is damaged");
     uint64_t data_out = d->ntail + data;
     if (d->data_enc && d->to_next)
         data_out -= data_out % 16;

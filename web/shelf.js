@@ -19,8 +19,8 @@ function bindShelfNavigation(grid, tv, select, back) {
     var top = header && window.getComputedStyle(header).position === 'sticky' ? header.getBoundingClientRect().bottom : 0;
     var box = el.getBoundingClientRect();
     var under = box.bottom - window.innerHeight, over = box.top - top;
-    if (over < 0) window.scrollBy(0, over);
-    else if (under > 0) window.scrollBy(0, Math.min(under, over));
+    if (under > 0) window.scrollBy(0, under);
+    else if (over < 0) window.scrollBy(0, over);
   }
   /* Tab chooses the row it lands on too; a pointer chooses on click, so rows never move under it. */
   grid.addEventListener('keyup', function (e) {

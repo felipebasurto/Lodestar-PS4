@@ -63,14 +63,16 @@ Check: read (configuration parsing is system-facing and compiled through `test/s
 Source: firmware 14.00 live run, 2026-11-26: a `ver=2` file migrated to internal mode queued
 about 150 GB of Call of Duty add-on copies with under 60 GB free.
 
-### P4N-25: add-ons are served from the drive by default
-The default add-on mode is `external`: packages are mounted from their drive and nothing of them is
-copied to internal storage. Installing them is only what the user chooses.
-The user's PS4 ran the add-ons of Modern Warfare 3 and Black Ops 6 this way, with about 70 GB free
-internally. Not established: that every game sees a mounted add-on, or that records left by earlier
-install attempts played no part (on 2026-10-19 a mounted add-on was seen to be invisible, commit
-`ab38c85`).
-Check: read. Source: user report, 2026-11-26.
+### P4N-25: data add-ons are served from the drive by default; pure license-only (`0x1c`) add-ons install via BGFT
+The default add-on mode is `external`: data add-ons (`0x1b`, multi-GB content packs) are mounted from
+their drive and nothing of them is copied to internal storage. However, license-only add-ons (`0x1c`,
+no PFS image, typically 0.7–3 MiB) are discovered by PS4 games through `/system_data/priv/mms/addcont.db`,
+which only BGFT populates. Therefore, when all add-ons for an add-on title ID are license-only (`0x1c`)
+and within `DLC_INSTALL_MAX`, Lodestar installs them via BGFT even in `external` mode (a few megabytes
+total, zero multi-GB copies) so games actually detect and unlock them. Titles whose add-on title ID
+includes `0x1b` data packs keep their external mount in `external` mode.
+Check: read for BGFT integration (`test/sdkcheck.sh`); hardware-verified on PS4 14.00 with BO1/BO2 `0x1c` DLCs.
+Source: user report, 2026-11-26; BO2 `0x1c` `addcont.db` hardware diagnosis, 2026-11-29.
 
 ### P4N-18: internal add-on install space is preflighted as a queue, not per file
 Before an internal add-on install is submitted, PS4Mount must account for every add-on byte
@@ -79,7 +81,8 @@ aggregate does not fit in `/user`, the package is not submitted. Per-file free-s
 insufficient because BGFT copies asynchronously: many individually accepted packages can together
 exceed the disk. Bytes conservatively remain reserved for the payload run even when an install
 finishes or fails; a later payload load reevaluates the real disk.
-Check: read (BGFT completion is system-facing and compiled through `test/sdkcheck.sh`).
+Check: test for saturating reservation arithmetic (`test/fw_sim.c`); read for BGFT completion being
+system-facing and compiled through `test/sdkcheck.sh`.
 Source: firmware 14.00 live run, 2026-11-26.
 
 ### P4N-8: kernel-log copying is rate-limited without dropping new information
@@ -173,16 +176,17 @@ Check: read (the file selection is console-facing and compiled through `test/sdk
 and foreign-entry preservation are host-tested in `test/unit.c` › `test_autorun`).
 Source: user hardware coexistence requirement, 2026-11-26.
 
-### P4N-20: routine scans yield to gameplay
-The routine scan period is 10 seconds while no PS4 title has a sandbox application mount. While any
-title is running, the routine period is 120 seconds, because every routine pass revalidates USB package
-metadata that competes with game streaming on mechanical drives. This cadence affects only routine
-scheduling after a completed scan epoch: manual scans, hard scans and transfer-completion scans still
-become due immediately through the scan-request boundary. A scan already in progress is not interrupted,
-and the next cadence is decided from the sandbox mount table at the end of that epoch.
-Check: test (real hardware performance regression and scan timing/ordering). Test: `test/unit.c` ›
-`test_scanreq`; the sandbox-mount integration is compiled through `test/sdkcheck.sh`.
-Source: Lodestar background-load audit during CUSA23827 gameplay, 2026-11-26.
+### P4N-20: routine scans stay responsive (10 s) and USB drive connections scan immediately
+The routine scan period is always 10 seconds (`SCANREQ_IDLE_SECONDS == SCANREQ_GAMEPLAY_SECONDS == 10`).
+Throttling routine scans to 120 seconds while a title was open caused newly connected or reconnected USB
+drives to sit unmounted for up to two minutes; the native panel app (`LODS00001`) was also counted as a
+running sandbox. `refresh_sandboxes` excludes `LODS00001`, and the main loop checks USB mountpoints every
+second: whenever a USB drive transitions from absent to present, it queues an immediate scan (`SCAN_TRIG_DRIVE`)
+so games are mounted within a second of connecting the drive. Manual scans, hard scans and transfer-completion
+scans also remain immediate through the scan-request boundary.
+Check: test (scan timing/ordering and hot-plug trigger). Test: `test/unit.c` › `test_scanreq`, `test/fw_sim.c`;
+sandbox-mount and USB mountpoint integration compiled through `test/sdkcheck.sh`.
+Source: hardware test on PS4 14.00 (`v3.1.0-rc.5`) and owner decision to remove the 120 s gameplay throttle, 2026-11-29.
 
 ### P4N-21: dotfiles and macOS AppleDouble sidecars are ignored, not adopted or deleted
 Directory entries whose name starts with `.` (including macOS AppleDouble sidecars `._*.pkg`, `.pkg`
@@ -292,7 +296,10 @@ available, Lodestar skips auto-opening and leaves clear instructions in the log,
 panel notices telling the user to open Lodestar manually or use the web panel. The native panel app
 (`panel-app/main.c`) applies the same user-ID check to `sceUserServiceGetInitialUser`, rejecting non-zero
 return codes or `user <= 0xFF` before opening the pad or IME dialog, and `install_pkg` (`src/install.c`)
-rejects `user <= 0xFF` as defense in depth.
+rejects `user <= 0xFF` as defense in depth. When `sceUserServiceInitialize` fails with `0x80020001` (`EPERM`)
+in a borrowed daemon process after reboot, `sceLncUtilLaunchApp` still skips auto-launch, while BGFT installs
+(`dlc_install` and `install_received`) may fall back read-only to the most recently active real profile ID
+(`> 0xFF`) found under `/user/home/<hex8>` — never `0`, `-1`, `0xFE`, or `0xFF`.
 The user predicate is REG-6. Check: test (system boundary, database-corruption regression on firmware 14.00).
 Test: `test/fw_sim.c` (`boot_launch_user`, `boot_panel_app_plan`, built with `-DSTRICT_FIRST_RUN_SAFETY`),
 `test/panel_lane_test.c` (invalid initial user id 0); compile boundary `test/sdkcheck.sh`.

@@ -83,6 +83,23 @@ Check: test for the page (`test/web/panel.test.js` › "settings list what PS4Mo
 measuring in `app_storage_json` (it needs the console; `test/sdkcheck.sh` compiles it).
 Source: user (2026-11-24: idea 3, the storage panel). The old page (`/legacy`) does not show it.
 
+
+### STORE-11: Lodestar-created transfer/output files never follow link traps
+Upload part files, download part files, extraction outputs, `.info`/queue/state files and cleanup paths
+are filesystem boundaries. Lodestar creates new outputs exclusively where possible, uses `O_NOFOLLOW`,
+treats dangling symlinks as occupied names, accepts append/part state only for regular files without extra
+hard links, and cleanup removes symlink traps themselves rather than writing through them.
+Check: test (data-loss/security). Tests: `test/upload_test.c`, `test/links_test.c`.
+Source: transfer file-creation audit 2026-11-29.
+
+### STORE-12: download space requirements cannot wrap small
+Server-supplied file sizes, block counts, volume totals and free-space requirements use saturating or
+overflow-checked arithmetic. A malicious or malformed huge size is refused as not enough space or damaged
+input; it must never wrap into a small requirement that causes wrong ranged requests, truncation or disk
+exhaustion.
+Check: test (large input space and storage safety). Test: `test/links_test.c` huge-size case.
+Source: transfer size arithmetic audit 2026-11-29.
+
 ## Non-goals
 
 - Freeing the space of installed games, or choosing where a game is installed.

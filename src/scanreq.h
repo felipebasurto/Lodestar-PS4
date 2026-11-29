@@ -17,6 +17,7 @@ typedef enum {
     SCAN_TRIG_CONFIG,
     SCAN_TRIG_ADD,
     SCAN_TRIG_RESTORE,
+    SCAN_TRIG_DRIVE,
 } scan_trigger_t;
 
 static inline const char *scanreq_trigger_name(scan_trigger_t t) {
@@ -37,6 +38,8 @@ static inline const char *scanreq_trigger_name(scan_trigger_t t) {
         return "add";
     case SCAN_TRIG_RESTORE:
         return "restore";
+    case SCAN_TRIG_DRIVE:
+        return "drive";
     case SCAN_TRIG_ROUTINE:
     default:
         return "routine";
@@ -124,7 +127,7 @@ static inline void scanreq_finish(scanreq_t *q, unsigned seq, time_t now, int pe
 }
 
 #define SCANREQ_IDLE_SECONDS 10
-#define SCANREQ_GAMEPLAY_SECONDS 120
+#define SCANREQ_GAMEPLAY_SECONDS 10
 
 static inline int scanreq_period(int any_title_running) {
     return any_title_running ? SCANREQ_GAMEPLAY_SECONDS : SCANREQ_IDLE_SECONDS;

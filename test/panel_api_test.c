@@ -103,9 +103,21 @@ int main(void) {
     assert(api_library(&r, games));
     free(games);
 
+    /* Reusing a library struct without zeroing it must not accumulate stale games/drives. */
+    library *reuse = calloc(1, sizeof(*reuse));
+    assert(reuse);
+    r = json("{\"drives\":[{\"label\":\"usb0\",\"free\":5}],\"games\":["
+             "{\"title_id\":\"CUSA00023\",\"state\":\"ready\"},{\"title_id\":\"CUSA00024\",\"state\":\"ready\"}]}");
+    assert(!api_library(&r, reuse) && reuse->count == 2 && reuse->drive_count == 1);
+    r = json("{\"games\":[{\"title_id\":\"CUSA00025\",\"state\":\"offline\"}]}");
+    assert(!api_library(&r, reuse));
+    assert(reuse->count == 1 && !strcmp(reuse->games[0].id, "CUSA00025") && reuse->drive_count == 0);
+    free(reuse);
+
     settings c;
-    r = json("{\"dlc_mode\":\"external\",\"lang\":\"es\",\"batch_size\":12,\"internal\":true}");
-    assert(!api_settings(&r, &c) && c.internal && !c.dlc_mode && c.language == 2 && c.batch_size == 12);
+    r = json("{\"dlc_mode\":\"external\",\"lang\":\"es\",\"batch_size\":12,\"internal\":true,\"restored_count\":2}");
+    assert(!api_settings(&r, &c) && c.internal && !c.dlc_mode && c.language == 2 && c.batch_size == 12 &&
+           c.restored_count == 2);
     r = json("{\"activity\":{\"phase\":\"scanning\"}}");
     assert(api_scan_active(&r) == 1);
 
@@ -135,6 +147,12 @@ int main(void) {
         assert(lib2->activity.busy && !strcmp(lib2->activity.phase, "scanning"));
         assert(lib2->coexist.auto_register_blocked && lib2->coexist.can_ack && !strcmp(lib2->coexist.detected, "PS4Mount"));
         free(lib2);
+
+        int64_t nts = 0;
+        char ntxt[128] = "";
+        r = json("{\"notices\":[{\"ts\":1795981234,\"kind\":\"ready\",\"text\":\"USB conectado: 20 juego(s) listo(s)\"}]}");
+        assert(!api_latest_notice(&r, &nts, ntxt, sizeof(ntxt)));
+        assert(nts == 1795981234 && !strcmp(ntxt, "USB conectado: 20 juego(s) listo(s)"));
     }
 
     downloads list = {0};
@@ -147,6 +165,16 @@ int main(void) {
              "{\"id\":\"internal\",\"label\":\"Console\"}]}");
     assert(!api_destinations(&r, &targets) && targets.count == 2);
     assert(!strcmp(targets.items[0].id, "usb0") && !strcmp(targets.items[1].label, "Console"));
+
+    /* PANEL-15: /api/log parsing for the native PS4 log viewer. */
+    {
+        char logbuf[256] = "";
+        r = json("{\"log\":\"line1\\nline2\\n[notify] ready\",\"bytes\":28,\"truncated\":false}");
+        assert(!api_log(&r, logbuf, sizeof(logbuf)));
+        assert(!strcmp(logbuf, "line1\nline2\n[notify] ready"));
+        r = json("{\"other\":\"missing\"}");
+        assert(api_log(&r, logbuf, sizeof(logbuf)) != 0);
+    }
 
     /* PANEL-10: cooperative stop aborts an in-flight blocked HTTP read promptly. */
     {

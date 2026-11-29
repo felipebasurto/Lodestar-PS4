@@ -79,6 +79,14 @@ clears it. Marker filenames are external state input and must validate as exactl
 Check: test (state format; data retention ordering). Test: `test/unit.c` › `test_retention_marks`.
 Source: `.removed`/DLC retention audit 2026-11-25.
 
+
+### DEL-8: closing the delete window does not remount a title whose uninstall is pending
+When the system delete window closes, routine remounting skips a managed title with a pending user delete.
+USB content must not reappear while the system uninstaller may still be committed to removing that title;
+the pending-delete rules of DEL-6 decide its later commit or rollback.
+Check: test (ordering and data-loss safety). Test: `test/dbguard_test.c`.
+Source: delete-window remount race audit 2026-11-29.
+
 ## Non-goals
 
 - Interpreting a failed read of system databases as proof that a title is absent.

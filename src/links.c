@@ -33,6 +33,7 @@
 #include "lang.h"
 #include "mem.h"
 #include "rar5dec.h"
+#include "webnet.h"
 
 #define TRIES 6           /* attempts of a request that fails for a passing reason */
 #define WORK_DIR ".ps4mount-links"
@@ -517,6 +518,9 @@ static int probe(int i, const char *link, int *kind, char *err, size_t n) {
     }
 }
 
+/* Addition that cannot wrap a size attested by a server into a small one. */
+static uint64_t sat_add(uint64_t a, uint64_t b) { return UINT64_MAX - a < b ? UINT64_MAX : a + b; }
+
 /* --- downloading a file --- */
 
 typedef struct {
@@ -726,7 +730,7 @@ static void *dl_worker(void *arg) {
         }
         int s = (int)(b % (uint64_t)d->slots);
         pthread_mutex_unlock(&d->mu);
-        uint64_t from = b * g_links_block, to = from + g_links_block < d->v->size ? from + g_links_block : d->v->size;
+        uint64_t from = b * g_links_block, to = d->v->size - from < g_links_block ? d->v->size : from + g_links_block;
         piece_t pc = {d, d->buf[s], 0, (size_t)(to - from)};
         int ok = 0;
         while (!ok && !dl_stop_read(d) && !halted()) {
@@ -850,7 +854,7 @@ static void relay_claim(int fd) {
         d->receiving[s] = 0;
         d->cblock[s] = b;
         d->until[s] = time(NULL) + g_links_relay_claim;
-        uint64_t from = b * g_links_block, to = from + g_links_block < d->v->size ? from + g_links_block : d->v->size;
+        uint64_t from = b * g_links_block, to = d->v->size - from < g_links_block ? d->v->size : from + g_links_block;
         buf_printf(&out, "{\"job\":%d,\"vol\":%d,\"block\":%llu,\"from\":%llu,\"to\":%llu,\"url\":", g_cur_id, d->vi,
                    (unsigned long long)b, (unsigned long long)from, (unsigned long long)to);
         json_esc(&out, d->v->url);
@@ -874,7 +878,11 @@ static void relay_deliver(int fd, const char *path, int put, const uint8_t *pre,
     pthread_mutex_lock(&d->mu);
     int s = blk >= 0 ? (int)((uint64_t)blk % (uint64_t)d->slots) : 0;
     int mine = job == g_cur_id && vol == d->vi && blk >= 0 && d->claimed[s] && !d->receiving[s] && d->cblock[s] == (uint64_t)blk;
-    uint64_t from = (uint64_t)blk * g_links_block, to = from + g_links_block < d->v->size ? from + g_links_block : d->v->size;
+    uint64_t from = 0, to = 0;
+    if (mine) {
+        from = (uint64_t)blk * g_links_block;
+        to = d->v->size - from < g_links_block ? d->v->size : from + g_links_block;
+    }
     size_t want = mine ? (size_t)(to - from) : 0;
     if (mine && put && length == want)
         d->receiving[s] = 1;
@@ -916,6 +924,52 @@ static void relay_deliver(int fd, const char *path, int put, const uint8_t *pre,
     relay_reply(fd, ok ? "200 OK" : put ? "409 Conflict" : "200 OK", ok || !put ? "{\"ok\":true}" : "{\"ok\":false}");
 }
 
+/* The value of a header of the relay request, only inside its header block: text in the
+ * body is a block of the download, never proof that the panel sent the request. */
+static const char *relay_header(const char *req, const char *end, const char *name, size_t *len) {
+    size_t nl = strlen(name);
+    for (const char *h = strchr(req, '\n'); h && h < end;) {
+        h++;
+        if (h >= end || *h == '\r' || *h == '\n')
+            break;
+        if (!strncasecmp(h, name, nl)) {
+            const char *v = h + nl;
+            while (v < end && (*v == ' ' || *v == '\t'))
+                v++;
+            const char *e = v;
+            while (e < end && *e != '\r' && *e != '\n')
+                e++;
+            *len = (size_t)(e - v);
+            return v;
+        }
+        h = strchr(h, '\n');
+    }
+    return NULL;
+}
+
+static unsigned long long relay_content_length(const char *req, const char *end) {
+    size_t n;
+    const char *v = relay_header(req, end, "Content-Length:", &n);
+    if (!v)
+        return 0;
+    unsigned long long r = 0;
+    for (size_t i = 0; i < n; i++) {
+        if (v[i] < '0' || v[i] > '9' || r > (UINT64_MAX - 9) / 10)
+            return UINT64_MAX; /* never the length a correct block has */
+        r = r * 10 + (unsigned)(v[i] - '0');
+    }
+    return n ? r : UINT64_MAX;
+}
+
+/* Helpers are computers of the same local network, not any host that can reach the port. */
+static int relay_peer_ok(int fd) {
+    struct sockaddr_storage ss;
+    socklen_t sl = sizeof(ss);
+    if (getpeername(fd, (struct sockaddr *)&ss, &sl) || ss.ss_family != AF_INET)
+        return 0;
+    return web_net_ok(ntohl(((struct sockaddr_in *)&ss)->sin_addr.s_addr));
+}
+
 static void *relay_conn(void *arg) {
     int fd = (int)(intptr_t)arg;
     struct timeval tv = {10, 0};
@@ -933,12 +987,12 @@ static void *relay_conn(void *arg) {
     }
     if (end) {
         char *body = end + 4;
-        const char *cl = find_ci(req, "content-length:");
-        unsigned long long length = cl ? strtoull(cl + 15, NULL, 10) : 0;
-        /* the panel's header: a page on another site cannot send it */
-        int ours = find_ci(req, "\r\nx-lodestar:") || find_ci(req, "\r\nx-ps4mount:");
+        unsigned long long length = relay_content_length(req, end);
+        /* the panel's header, in the header block: a page on another site cannot send it */
+        size_t hl;
+        int ours = relay_header(req, end, "X-Lodestar:", &hl) || relay_header(req, end, "X-PS4Mount:", &hl);
         char path[512];
-        if (!ours || sscanf(req, "POST %511s", path) != 1)
+        if (!ours || !relay_peer_ok(fd) || sscanf(req, "POST %511s", path) != 1)
             relay_reply(fd, "403 Forbidden", "{\"ok\":false}");
         else if (!strcmp(path, "/claim"))
             relay_claim(fd);
@@ -1135,6 +1189,13 @@ static int download_whole(int vi, int fd, char *err, size_t n) {
 /* What is known of a part file left by an earlier run: whose file it was. */
 static void info_path(int vi, char *out, size_t n) { snprintf(out, n, "%.4000s/v%03d.info", g_rt.work, vi); }
 
+/* A strong validator: without one the size alone cannot prove the file on the server is
+ * still the one the part file came from. Empty and weak tags prove nothing either. */
+static int strong_etag(const char *etag) {
+    size_t n = strlen(etag);
+    return n >= 3 && etag[0] == '"' && etag[n - 1] == '"';
+}
+
 static int same_file_as_before(int vi) {
     char p[PATH_MAX], line[256];
     info_path(vi, p, sizeof(p));
@@ -1146,16 +1207,41 @@ static int same_file_as_before(int vi) {
         line[strcspn(line, "\n")] = 0;
         char *tab = strchr(line, '\t');
         const vol_t *v = &g_rt.v[vi];
-        same = tab && strtoull(line, NULL, 10) == v->size && !strcmp(tab + 1, v->etag);
+        same = tab && strtoull(line, NULL, 10) == v->size && strong_etag(v->etag) && !strcmp(tab + 1, v->etag);
     }
     fclose(f);
     return same;
 }
 
+/* state files of the work folder, never through a link someone left there */
+static FILE *fopen_own_write(const char *path) {
+    /* a state file is written whole: remove the old name, then never take a race winner's file */
+    unlink(path);
+    int fd = open(path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0666);
+    FILE *f = fd < 0 ? NULL : fdopen(fd, "w");
+    if (fd >= 0 && !f)
+        close(fd);
+    return f;
+}
+
+static FILE *fopen_own_append(const char *path) {
+    int fd = open(path, O_WRONLY | O_CREAT | O_APPEND | O_NOFOLLOW, 0666);
+    struct stat st;
+    if (fd >= 0 && (fstat(fd, &st) || !S_ISREG(st.st_mode) || st.st_nlink != 1)) {
+        close(fd);
+        fd = -1;
+        errno = EIO;
+    }
+    FILE *f = fd < 0 ? NULL : fdopen(fd, "a");
+    if (fd >= 0 && !f)
+        close(fd);
+    return f;
+}
+
 static void save_info(int vi) {
     char p[PATH_MAX];
     info_path(vi, p, sizeof(p));
-    FILE *f = fopen(p, "w");
+    FILE *f = fopen_own_write(p);
     if (f) {
         fprintf(f, "%llu\t%s\n", (unsigned long long)g_rt.v[vi].size, g_rt.v[vi].etag);
         fclose(f);
@@ -1164,7 +1250,13 @@ static void save_info(int vi) {
 
 static int download_file(int vi, const char *part, char *err, size_t n) {
     vol_t *v = &g_rt.v[vi];
-    int fd = open(part, O_RDWR | O_CREAT, 0666);
+    int fd = open(part, O_RDWR | O_CREAT | O_NOFOLLOW, 0666);
+    struct stat st;
+    if (fd >= 0 && (fstat(fd, &st) || !S_ISREG(st.st_mode) || st.st_nlink != 1)) {
+        close(fd);
+        fd = -1;
+        errno = EIO;
+    }
     if (fd < 0) {
         snprintf(err, n, TR("cannot write %s (%s)", "no se puede escribir %s (%s)"), part, strerror(errno));
         return -1;
@@ -1189,7 +1281,7 @@ static int download_file(int vi, const char *part, char *err, size_t n) {
     d->link = g_rt.job->vol[vi].url;
     d->part = part;
     d->fd = fd;
-    d->nblocks = v->size ? (v->size + g_links_block - 1) / g_links_block : 0;
+    d->nblocks = v->size ? v->size / g_links_block + (v->size % g_links_block != 0) : 0;
     for (d->slots = 0; d->slots < SLOTS && (uint64_t)d->slots < d->nblocks + 1; d->slots++)
         if (!(d->buf[d->slots] = mem_alloc(g_links_block)))
             break;
@@ -1202,7 +1294,6 @@ static int download_file(int vi, const char *part, char *err, size_t n) {
     pthread_mutex_init(&d->mu, NULL);
     pthread_cond_init(&d->cv, NULL);
     /* a cut download: its whole blocks stay, when the file on the server is the same */
-    struct stat st;
     uint64_t keep = same_file_as_before(vi) && !fstat(fd, &st) ? (uint64_t)st.st_size / g_links_block : 0;
     if (keep > d->nblocks || ftruncate(fd, (off_t)(keep * g_links_block)))
         keep = 0;
@@ -1385,12 +1476,25 @@ static int x_switch(struct archive *a, void *from, void *to) {
     return ARCHIVE_OK;
 }
 
-static void free_path(const char *dir, const char *name, char *out, size_t n) {
+/* A name in dir not taken yet. lstat: a dangling symlink is taken too, never a path to
+ * write through. -1 when no candidate is free or the directory cannot be checked. */
+static int free_path(const char *dir, const char *name, char *out, size_t n) {
     struct stat st;
+    int first_error = 0;
     snprintf(out, n, "%.3800s/%.250s", dir, name);
     size_t l = strlen(name), e = ends_with(name, ".pkg") ? 4 : 0;
-    for (int i = 1; !stat(out, &st) && i < 1000; i++)
-        snprintf(out, n, "%.3800s/%.*s (%d)%s", dir, (int)(l - e), name, i, name + l - e);
+    for (int i = 0; i < 1000; i++) {
+        if (i)
+            snprintf(out, n, "%.3800s/%.*s (%d)%s", dir, (int)(l - e), name, i, name + l - e);
+        if (lstat(out, &st)) {
+            if (errno == ENOENT)
+                return 0;
+            if (!first_error)
+                first_error = errno;
+        }
+    }
+    errno = first_error ? first_error : EEXIST;
+    return -1;
 }
 
 static void fail_locked(void) {
@@ -1421,8 +1525,9 @@ static int archive_failure(struct archive *a) {
 /* One pkg of the archive into the out folder; its start is checked once written. */
 static int extract_pkg(struct archive *a, struct archive_entry *e, const char *outdir, const char *name) {
     char path[PATH_MAX];
-    free_path(outdir, name, path, sizeof(path));
-    int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0666);
+    int fd = -1;
+    if (!free_path(outdir, name, path, sizeof(path)))
+        fd = open(path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0666);
     if (fd < 0) {
         fail_job(TR("cannot write %s (%s)", "no se puede escribir %s (%s)"), path, strerror(errno));
         return -1;
@@ -1529,7 +1634,7 @@ static void remember_password(const char *pw) {
     }
     if (f)
         fclose(f);
-    if ((f = fopen(g_pw_path, "a"))) {
+    if ((f = fopen_own_append(g_pw_path))) {
         fprintf(f, "%s\n", pw);
         fclose(f);
     }
@@ -1646,8 +1751,8 @@ static void wipe_work(const char *work) {
             char p[PATH_MAX];
             snprintf(p, sizeof(p), "%.3800s/%.250s", dirs[k], e->d_name);
             struct stat st;
-            if (!lstat(p, &st) && S_ISREG(st.st_mode))
-                unlink(p);
+            if (!lstat(p, &st) && (S_ISREG(st.st_mode) || S_ISLNK(st.st_mode)))
+                unlink(p); /* a link itself is removed, never the file it points to */
         }
         if (d)
             closedir(d);
@@ -1671,8 +1776,7 @@ static int move_out(const char *out, const char *dir, char *err, size_t n) {
             continue;
         char from[PATH_MAX], to[PATH_MAX];
         snprintf(from, sizeof(from), "%.3800s/%.250s", out, e->d_name);
-        free_path(dir, e->d_name, to, sizeof(to));
-        if (rename(from, to)) {
+        if (free_path(dir, e->d_name, to, sizeof(to)) || rename(from, to)) {
             snprintf(err, n, TR("%s could not be renamed (%s)", "%s no se pudo renombrar (%s)"), from, strerror(errno));
             rc = -1;
             break;
@@ -1790,7 +1894,7 @@ static int run_job(ljob_t *j) {
         if (g_rt.v[i].size == UINT64_MAX)
             unknown = 1;
         else {
-            total += g_rt.v[i].size;
+            total = sat_add(total, g_rt.v[i].size);
             if (g_rt.v[i].size > largest)
                 largest = g_rt.v[i].size;
         }
@@ -1812,8 +1916,11 @@ static int run_job(ljob_t *j) {
     }
     uint64_t fb = g_host.free_bytes(scan), left = total > held ? total - held : 0;
     if (!unknown) {
-        uint64_t keep_all = left + (kind == K_PKG ? 0 : total) + SPACE_MARGIN;
-        uint64_t streaming = 2 * largest + total + SPACE_MARGIN;
+        uint64_t keep_all = left, streaming = largest > UINT64_MAX / 2 ? UINT64_MAX : 2 * largest;
+        keep_all = sat_add(keep_all, kind == K_PKG ? 0 : total);
+        keep_all = sat_add(keep_all, SPACE_MARGIN);
+        streaming = sat_add(streaming, total);
+        streaming = sat_add(streaming, SPACE_MARGIN);
         if (fb < keep_all && (kind == K_PKG || j->nvol < 3 || fb < streaming)) {
             fail_job(TR("not enough space: %llu MB free, %llu MB needed", "no hay espacio: %llu MB libres, %llu MB necesarios"),
                      (unsigned long long)(fb >> 20), (unsigned long long)(keep_all >> 20));
@@ -1821,7 +1928,7 @@ static int run_job(ljob_t *j) {
         }
         if (fb < keep_all) {
             g_rt.stream = 1;
-            FILE *f = fopen(stream_mark, "w");
+            FILE *f = fopen_own_write(stream_mark);
             if (f)
                 fclose(f);
             printf("[links] %s: little space, each part is deleted once extracted\n", j->name);
@@ -1932,8 +2039,7 @@ static int run_job(ljob_t *j) {
         clean_name(j->vol[0].name, base, sizeof(base));
         snprintf(name, sizeof(name), "%s%s", base, ends_with(base, ".pkg") ? "" : ".pkg");
         part_path(0, part, sizeof(part));
-        free_path(out, name, dst, sizeof(dst));
-        if (rename(part, dst)) {
+        if (free_path(out, name, dst, sizeof(dst)) || rename(part, dst)) {
             fail_job(TR("%s could not be renamed (%s)", "%s no se pudo renombrar (%s)"), part, strerror(errno));
             return -1;
         }
@@ -1970,7 +2076,7 @@ static void save_queue_locked(void) {
         unlink(g_queue_path);
         return;
     }
-    FILE *f = fopen(tmp, "w");
+    FILE *f = fopen_own_write(tmp);
     if (!f)
         return;
     for (int i = 0; i < g_njobs; i++) {

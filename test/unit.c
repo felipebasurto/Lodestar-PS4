@@ -103,6 +103,44 @@ static void test_app_json(void) {
                        "\"fileSize\":1234567,\"url\":\"\\/mnt\\/usb0\\/ps4\\/CUSA00001\\/app.pkg\"}]}";
     CHECK(b.len == strlen(want) && !memcmp(b.data, want, b.len));
     buf_free(&b);
+
+    /* control bytes from an external path never become raw JSON control characters */
+    buf_t c = {0};
+    build_app_json(&c, &p, "/mnt/usb0/ps4/CUSA00001/a\001b.pkg");
+    CHECK(strstr((char *)c.data, "\\u0001") && !strchr((char *)c.data, '\x01'));
+    buf_free(&c);
+}
+
+static void putle32(uint8_t *p, uint32_t v) { for (int i = 0; i < 4; i++) p[i] = (uint8_t)(v >> (8 * i)); }
+static void putle64(uint8_t *p, uint64_t v) { for (int i = 0; i < 8; i++) p[i] = (uint8_t)(v >> (8 * i)); }
+
+/* Minimal playgo-chunk data whose inner-size table starts at 0x100. */
+static size_t make_inner_playgo(uint8_t *pg, const uint64_t *sizes, int n) {
+    memset(pg, 0, 0x100 + (size_t)n * 16);
+    memcpy(pg, "plgo", 4);
+    pg[0x0a] = 1; /* one chunk */
+    putle32(pg + 0xc0 + 7 * 8, 0x100);
+    putle32(pg + 0xc4 + 7 * 8, (uint32_t)n * 16);
+    for (int i = 0; i < n; i++)
+        putle64(pg + 0x100 + i * 16 + 8, sizes[i]);
+    return 0x100 + (size_t)n * 16;
+}
+
+static void test_pfs_pbm(void) {
+    printf("PlayGo inner-size overflow\n");
+    pkg_t p;
+    test_pkg(&p, "UP0000-CUSA00001_00-TESTGAME00000000", 0x30000);
+    p.pfs_offset = 0x10000;
+    p.pfs_size = 0x20000;
+    uint8_t pg[0x120];
+    uint64_t one = 0x10000;
+    size_t len = make_inner_playgo(pg, &one, 1);
+    buf_t b = {0};
+    CHECK(build_pfs_pbm(&b, &p, pg, len, NULL) == 0 && b.len > 0x100);
+    buf_free(&b);
+    uint64_t two[] = {UINT64_MAX - 3, 5}; /* wraps to 1 without the overflow check */
+    len = make_inner_playgo(pg, two, 2);
+    CHECK(build_pfs_pbm(&b, &p, pg, len, NULL) != 0 && b.len == 0);
 }
 
 static void check_pbm(const pkg_t *p, int type) {
@@ -164,6 +202,32 @@ static const rec_t *find(const rec_t *r, int n, uint32_t key) {
             return &r[i];
     return NULL;
 }
+
+static void test_pdb_version(void) {
+    printf("pdb malformed versions\n");
+    pkg_t p;
+    test_pkg(&p, "UP0000-CUSA00001_00-TESTGAME00000000", 1234567);
+    uint8_t pg[16] = {0};
+    memcpy(pg, "plgo", 4);
+    pg[0x0a] = 1;
+    buf_t json = {0}, pdb = {0};
+    build_app_json(&json, &p, "/mnt/usb0/ps4/CUSA00001/app.pkg");
+    static rec_t r[256];
+    CHECK(build_pdb(&pdb, &p, "01.02", "/mnt/usb0/ps4/CUSA00001/app.pkg", &json, pg, sizeof(pg), NULL) == 0);
+    int n = parse_pdb(pdb.data, pdb.len, r, 256);
+    const rec_t *v = n > 0 ? find(r, n, 0xf42bb) : NULL;
+    CHECK(v && v->len == 4 && le32(v->data) == 0x102);
+    buf_free(&pdb);
+    memset(&pdb, 0, sizeof(pdb));
+    /* a short malformed version is never read past its terminator: it becomes zero */
+    CHECK(build_pdb(&pdb, &p, "1", "/mnt/usb0/ps4/CUSA00001/app.pkg", &json, pg, sizeof(pg), NULL) == 0);
+    n = parse_pdb(pdb.data, pdb.len, r, 256);
+    v = n > 0 ? find(r, n, 0xf42bb) : NULL;
+    CHECK(v && v->len == 4 && le32(v->data) == 0);
+    buf_free(&json);
+    buf_free(&pdb);
+}
+
 
 static void test_ac_pdb(void) {
     printf("add-on PlayGo record\n");
@@ -350,6 +414,31 @@ static void test_sfo(void) {
     CHECK(sfo_parse(d, n, &s) == 0);
     t = sfo_get(&s, "TITLE");
     CHECK(t && strlen(t->sval) == sizeof(t->sval) - 1);
+
+    /* malformed external records are rejected whole, not partially trusted (PKG-3) */
+    n = make_sfo(d);
+    d[20 + 16 + 4] = 3; /* ATTRIBUTE is int32 but declares 3 bytes */
+    CHECK(sfo_parse(d, n, &s) != 0);
+    n = make_sfo(d);
+    d[20 + 4] = 0; /* an empty TITLE string */
+    CHECK(sfo_parse(d, n, &s) != 0);
+    n = make_sfo(d);
+    d[(size_t)d[12] + 5] = 'X'; /* TITLE's value loses its final NUL */
+    CHECK(sfo_parse(d, n, &s) != 0);
+
+    /* a key without any NUL inside the file is malformed evidence */
+    memset(d, 0, sizeof(d));
+    memcpy(d, "\0PSF", 4);
+    d[4] = 1, d[5] = 1;
+    uint32_t ko2 = 0x50, dof2 = 0x40;
+    d[8] = (uint8_t)ko2, d[12] = (uint8_t)dof2, d[16] = 1;
+    uint8_t *e = d + 20;
+    e[0] = 0, e[2] = 0x04, e[3] = 0x02, e[4] = 6, e[8] = 0, e[12] = 0;
+    memcpy(d + dof2, "Title", 6);
+    memcpy(d + ko2, "TITLE", 5); /* file ends before the key's NUL */
+    CHECK(sfo_parse(d, ko2 + 5, &s) != 0);
+
+    n = make_sfo(d);
     d[1] = 'X'; /* not an SFO */
     CHECK(sfo_parse(d, n, &s) != 0);
 }
@@ -612,14 +701,43 @@ static void test_origin(void) {
 
     /* restored pkgs are matched by path and size */
     snprintf(list, sizeof(list), "%s/restored.txt", root);
+    CHECK(restored_count(list) == 0);
     CHECK(!restored_has(list, "Game.pkg", 100));
     CHECK(restored_add(list, "Game.pkg", 100) == 0);
     CHECK(restored_add(list, "games/Other.pkg", 5000000000ull) == 0);
+    CHECK(restored_count(list) == 2);
     CHECK(restored_has(list, "Game.pkg", 100));
     CHECK(restored_has(list, "games/Other.pkg", 5000000000ull));
     CHECK(!restored_has(list, "Game.pkg", 101));    /* changed */
     CHECK(!restored_has(list, "Game2.pkg", 100));   /* renamed */
     CHECK(!restored_has(list, "x/Game.pkg", 100));  /* moved */
+
+    /* a torn final line left by a crash/power cut is not valid restore evidence */
+    FILE *tf = fopen(list, "w");
+    CHECK(tf != NULL);
+    if (tf) {
+        CHECK(fputs("Torn.pkg\t100", tf) >= 0 && fclose(tf) == 0);
+        CHECK(!restored_has(list, "Torn.pkg", 100) && restored_count(list) == 0);
+    }
+    snprintf(p, sizeof(p), "%s/" ORIGIN_FILE, game);
+    tf = fopen(p, "w");
+    CHECK(tf != NULL);
+    if (tf) {
+        CHECK(fputs("app.pkg\tTorn.pkg", tf) >= 0 && fclose(tf) == 0);
+        CHECK(origin_find(game, "app.pkg", out, sizeof(out)) != 0);
+    }
+
+    /* P4N-25: add-on delivery decision (pure 0x1c installs via BGFT even in external mode). */
+    const uint64_t cap = 256ull << 20;
+    CHECK(dlc_should_install(1, 0, 0, 720896, cap, 0) == 1);      /* external + pure 0x1c -> BGFT */
+    CHECK(dlc_should_install(1, 0, 0, 0, cap, 0) == 0);           /* external + damaged 0-byte -> never */
+    CHECK(dlc_should_install(1, 0, 0, cap + 1, cap, 0) == 0);     /* external + oversized -> never copy */
+    CHECK(dlc_should_install(1, 0, 1, 8ull << 30, cap, 1) == 0);  /* external + 0x1b data -> mount from USB */
+    CHECK(dlc_should_install(1, 0, 0, 1048576, cap, 1) == 0);     /* external + 0x1c sharing dtid with 0x1b -> keep mount */
+    CHECK(dlc_should_install(2, 0, 1, 100ull << 20, cap, 1) == 1);/* internal <= 256M -> BGFT */
+    CHECK(dlc_should_install(2, 0, 1, 8ull << 30, cap, 1) == 0);  /* internal > 256M without dlc_big -> skip */
+    CHECK(dlc_should_install(2, 1, 1, 8ull << 30, cap, 1) == 1);  /* internal > 256M with dlc_big -> BGFT */
+    CHECK(dlc_should_install(0, 1, 0, 720896, cap, 0) == 0);      /* off -> never */
 
     char cmd[300];
     snprintf(cmd, sizeof(cmd), "rm -rf '%s'", root);
@@ -1418,7 +1536,8 @@ static void test_scanreq(void) {
     printf("scan requests: cross-thread intent ordering\n");
     CHECK(scanreq_period(0) == SCANREQ_IDLE_SECONDS);
     CHECK(scanreq_period(1) == SCANREQ_GAMEPLAY_SECONDS);
-    CHECK(SCANREQ_IDLE_SECONDS == 10 && SCANREQ_GAMEPLAY_SECONDS == 120); /* P4N-20 */
+    CHECK(SCANREQ_IDLE_SECONDS == 10 && SCANREQ_GAMEPLAY_SECONDS == 10); /* P4N-20: always responsive 10 s */
+    CHECK(!strcmp(scanreq_trigger_name(SCAN_TRIG_DRIVE), "drive"));
     scanreq_t q;
     scanreq_init(&q);
     CHECK(scanreq_due(&q, 0)); /* the first scan is due at start */
@@ -1431,7 +1550,10 @@ static void test_scanreq(void) {
     scanreq_init(&q);
     seq = scanreq_begin(&q, &manual, &hard);
     scanreq_finish(&q, seq, 10, scanreq_period(1));
-    CHECK(!scanreq_due(&q, 129) && scanreq_due(&q, 130)); /* P4N-20: gameplay cadence */
+    CHECK(!scanreq_due(&q, 19) && scanreq_due(&q, 20)); /* P4N-20: no 120 s throttle */
+    /* USB hot-plug wakes immediately even before the 10 s routine timer expires. */
+    scanreq_request_why(&q, 0, SCAN_TRIG_DRIVE);
+    CHECK(scanreq_due(&q, 11));
 
     scanreq_request(&q, 1);
     CHECK(scanreq_due(&q, 1));
@@ -1607,6 +1729,8 @@ int main(void) {
     test_crypto();
     test_app_json();
     test_pbm();
+    test_pfs_pbm();
+    test_pdb_version();
     test_ac_pdb();
     test_bgft_task();
     test_bgft_info();

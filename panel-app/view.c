@@ -14,8 +14,21 @@ enum { WHITE = 0xf3f4f5, TEXT = 0xc9cdd3, MUTED = 0x9aa0a8, ORANGE = 0xff6a13, G
        RED = 0xff6b5c, INK = 0x0a0b0d, RULE = 0x343941 };
 enum glyph { PLAIN, CROSS, SQUARE, TRIANGLE, CIRCLE, KEY };
 
+enum { WHEEL_CX = 960, WHEEL_CY = 540, WHEEL_R_HUB = 114, WHEEL_R_IN = 122, WHEEL_R_OUT = 390, WHEEL_R_SEL = 402 };
+
 static const int wheel_pos[WHEEL_ITEMS][2] = {
-    {960, 220}, {1410, 380}, {1410, 700}, {960, 860}, {510, 700}, {510, 380},
+    {960, 270}, {1194, 405}, {1194, 675}, {960, 810}, {726, 675}, {726, 405},
+};
+
+/* Tight bounding box enclosing each 60-degree radial wedge (including selected +12 px outer pop
+ * and inward center-pointing apex). All 6 rects fit inside PANEL_WHEEL_BOX (552,132,816,816). */
+static const rect wheel_rects[WHEEL_ITEMS] = {
+    {754, 134, 412, 310},
+    {1008, 186, 358, 358},
+    {1008, 536, 358, 358},
+    {754, 636, 412, 310},
+    {554, 536, 358, 358},
+    {554, 186, 358, 358},
 };
 
 static const char *tr(const panel_view *v, const char *en, const char *es) { return v->spanish ? es : en; }
@@ -48,11 +61,12 @@ static const char *state_help(const panel_view *v, enum game_state state) {
     switch (state) {
     case RESTART: return tr(v, "Restart the console once (not rest mode), then make sure Lodestar is loaded.",
                             "Reinicia la consola una vez (no vale el reposo) y comprueba que Lodestar está cargado.");
-    case OFFLINE: return tr(v, "Connect its drive to play it.", "Conecta su unidad para jugarlo.");
+    case OFFLINE: return tr(v, "Drive not detected. Check the cable/LED, reconnect it, or restart the PS4 if needed.",
+                            "Unidad no detectada. Revisa el cable o la luz del disco, reconéctalo o reinicia la PS4 si hace falta.");
     case DUPLICATE: return tr(v, "Another copy of this game is in use. Keep only one.",
                               "Se está usando otra copia de este juego. Deja solo una.");
-    case PENDING: return tr(v, "Lodestar still has to add it. If it stays like this, check the log.",
-                            "Lodestar todavía tiene que añadirlo. Si sigue así, mira el log.");
+    case PENDING: return tr(v, "Lodestar still has to add it. Press Triangle in Settings to view the log.",
+                            "Lodestar todavía tiene que añadirlo. Pulsa Triángulo en Ajustes para ver el log.");
     case INTERNAL: return tr(v, "Installed the normal way. Lodestar leaves it alone.",
                              "Instalado de la forma normal. Lodestar no lo toca.");
     default: return "";
@@ -68,7 +82,7 @@ static const char *action_name(const panel_view *v, enum action action) {
     switch (action) {
     case ADD: return tr(v, "Add to library", "Añadir a la biblioteca");
     case REMOVE: return tr(v, "Remove from library", "Quitar de la biblioteca");
-    case RESTORE: return tr(v, "Restore original files", "Restaurar archivos originales");
+    case RESTORE: return tr(v, "Return .pkg to USB", "Devolver .pkg al USB");
     default: return "";
     }
 }
@@ -561,6 +575,10 @@ static void show_detail(const panel_view *v, canvas c) {
     verbs(v, c, g, 548, 710, 700, 0);
     if (v->holding)
         draw_hold_bar(c, 548, 860, 700, v->held);
+    if (!g->in_place && g->state != INTERNAL && g->state != OFFLINE && g->state != RUNNING)
+        text(c, 548, 924, RIGHT - 548, 26, MUTED,
+             tr(v, "Square removes the game from PS4 and moves its .pkg files back to USB (nothing is deleted).",
+                "Cuadrado quita el juego de la PS4 y devuelve sus .pkg a su carpeta del USB (no borra nada)."));
 }
 
 #define FIELD(f) #f
@@ -616,6 +634,14 @@ static void draw_setting_row(const panel_view *v, canvas c, int i, int count) {
         (save ? bold : text)(c, 440, y + 39, 760, 36, save ? INK : ORANGE, tr(v, "Save settings", "Guardar ajustes"));
         return;
     }
+    if (v->category == 2 && i == count + 1) {
+        int y = 316 + 60 * count;
+        int stop = !v->in_sidebar && v->setting_row == count + 1;
+        if (stop)
+            fill(c, 424, y, 800, 54, RED);
+        (stop ? bold : text)(c, 440, y + 39, 760, 36, stop ? INK : RED, tr(v, "Stop payload", "Detener payload"));
+        return;
+    }
     const setting *f = &fields[setting_start[v->category] + i];
     int y = 232 + 60 * i;
     int focused = !v->in_sidebar && v->setting_row == i;
@@ -630,9 +656,15 @@ static void draw_setting_row(const panel_view *v, canvas c, int i, int count) {
 }
 
 static void draw_setting_help(const panel_view *v, canvas c, int count) {
+    const char *help = NULL;
     if (!v->in_sidebar && v->setting_row < count) {
         const setting *f = &fields[setting_start[v->category] + v->setting_row];
-        const char *help = v->spanish ? f->help_es : f->help_en;
+        help = v->spanish ? f->help_es : f->help_en;
+    } else if (!v->in_sidebar && v->category == 2 && v->setting_row == count + 1) {
+        help = tr(v, "Stops the Lodestar payload so you can load another version without rebooting.",
+                  "Detiene el payload de Lodestar para cargar otra versión sin reiniciar la PS4.");
+    }
+    if (help) {
         char first[64];
         size_t split = strlen(help);
         if (split > 46) {
@@ -669,7 +701,8 @@ static void show_settings(const panel_view *v, canvas c) {
     for (int i = 0; i < 3; i++)
         draw_setting_sidebar_item(v, c, i);
     int count = setting_start[v->category + 1] - setting_start[v->category];
-    for (int i = 0; i <= count; i++)
+    int max_row = v->category == 2 ? count + 1 : count;
+    for (int i = 0; i <= max_row; i++)
         draw_setting_row(v, c, i, count);
     draw_setting_help(v, c, count);
 }
@@ -781,33 +814,206 @@ static const char *wheel_name(const panel_view *v, int i) {
     }
 }
 
-static void draw_wheel_pill_content(const panel_view *v, canvas c, int i) {
-    int chosen = v->wheel_at == i;
-    if (chosen)
-        fill(c, wheel_pos[i][0] - PANEL_WHEEL_W / 2, wheel_pos[i][1] - PANEL_WHEEL_H / 2,
-             PANEL_WHEEL_W, PANEL_WHEEL_H, ORANGE);
-    centred(c, wheel_pos[i][0], wheel_pos[i][1] + 14, 40, chosen ? INK : WHITE, wheel_name(v, i), chosen);
+static inline uint32_t wheel_blend(uint32_t dst, uint32_t rgb, unsigned a) {
+    if (a >= 255)
+        return 0xff000000u | (rgb & 0xffffffu);
+    if (!a)
+        return dst;
+    unsigned inv = 255u - a;
+    unsigned dr = (dst >> 16) & 255u, dg = (dst >> 8) & 255u, db = dst & 255u;
+    unsigned sr = (rgb >> 16) & 255u, sg = (rgb >> 8) & 255u, sb = rgb & 255u;
+    unsigned r = (sr * a + dr * inv) / 255u;
+    unsigned g = (sg * a + dg * inv) / 255u;
+    unsigned b = (sb * a + db * inv) / 255u;
+    return 0xff000000u | (r << 16) | (g << 8) | b;
+}
+
+/* Draws one 60-degree radial sector wedge radiating from the wheel center (PANEL-2).
+ * Pure arithmetic (no libm sqrt): (r^2 - R^2) / (2*R) is exact to <0.004 px at the arc boundary. */
+static void draw_wheel_sector_shape(canvas c, int idx, int chosen) {
+    /* Inward unit normals for the two radial boundaries of each 60-deg slice, plus center axis. */
+    static const float s32 = 0.8660254f;
+    static const float spec[WHEEL_ITEMS][6] = {
+        /* nLx,  nLy,   nRx,  nRy,   ax,    ay  */
+        {  s32, -0.5f, -s32, -0.5f,  0.0f, -1.0f}, /* 0: top */
+        {  s32,  0.5f, 0.0f, -1.0f,  s32,  -0.5f}, /* 1: top-right */
+        { 0.0f,  1.0f,  s32, -0.5f,  s32,   0.5f}, /* 2: bottom-right */
+        { -s32,  0.5f,  s32,  0.5f,  0.0f,  1.0f}, /* 3: bottom */
+        { -s32, -0.5f, 0.0f,  1.0f, -s32,   0.5f}, /* 4: bottom-left */
+        { 0.0f, -1.0f, -s32,  0.5f, -s32,  -0.5f}, /* 5: top-left */
+    };
+    const float *sp = spec[idx];
+    rect b = wheel_rects[idx];
+    int x0 = b.x < c.clip_x0 ? c.clip_x0 : b.x;
+    int y0 = b.y < c.clip_y0 ? c.clip_y0 : b.y;
+    int x1 = b.x + b.w > c.clip_x1 ? c.clip_x1 : b.x + b.w;
+    int y1 = b.y + b.h > c.clip_y1 ? c.clip_y1 : b.y + b.h;
+
+    const float r_in = chosen ? 116.0f : (float)WHEEL_R_IN;
+    const float r_out = chosen ? (float)WHEEL_R_SEL : (float)WHEEL_R_OUT;
+    const float r_in2 = r_in * r_in, r_out2 = r_out * r_out;
+    const float inv_2rin = 0.5f / r_in, inv_2rout = 0.5f / r_out;
+    const float gap = 3.5f;
+    const float max_r2 = (r_out + 2.0f) * (r_out + 2.0f);
+    const float min_r2 = chosen ? (98.0f * 98.0f) : ((r_in - 2.0f) * (r_in - 2.0f));
+
+    for (int y = y0; y < y1; y++) {
+        float dy = (float)(y - WHEEL_CY);
+        uint32_t *row = c.pixels + (size_t)y * WIDTH;
+        for (int x = x0; x < x1; x++) {
+            float dx = (float)(x - WHEEL_CX);
+            float r2 = dx * dx + dy * dy;
+            if (r2 > max_r2 || r2 < min_r2)
+                continue;
+            float dL = sp[0] * dx + sp[1] * dy;
+            float dR = sp[2] * dx + sp[3] * dy;
+            float edge_d = (dL < dR ? dL : dR) - gap;
+            float rad_in = (r2 - r_in2) * inv_2rin;
+            float rad_out = (r_out2 - r2) * inv_2rout;
+            float rad_d = rad_in < rad_out ? rad_in : rad_out;
+            float sdf = edge_d < rad_d ? edge_d : rad_d;
+
+            if (chosen) {
+                /* Sharp triangular apex pointing into the center hub along the sector axis. */
+                float along = sp[4] * dx + sp[5] * dy;
+                float perp = -sp[5] * dx + sp[4] * dy;
+                if (perp < 0.0f)
+                    perp = -perp;
+                float tip_base = along - 100.0f;
+                float tri_d = (tip_base - perp) * 0.7071068f;
+                float tip_cap = (r_in + 6.0f) - along;
+                float tip_sdf = tri_d < tip_cap ? tri_d : tip_cap;
+                if (tip_sdf > sdf)
+                    sdf = tip_sdf;
+            }
+            if (sdf <= -0.75f)
+                continue;
+            unsigned cov = sdf >= 0.75f ? 255u : (unsigned)((sdf + 0.75f) * (255.0f / 1.5f));
+            if (chosen) {
+                uint32_t col = rad_out < 4.5f ? 0xff9248u : ORANGE;
+                row[x] = wheel_blend(row[x], col, cov);
+            } else {
+                int rim = rad_out < 2.2f || rad_in < 1.8f;
+                uint32_t col = rim ? RULE : 0x181c22u;
+                unsigned alpha = rim ? (cov * 235u) / 255u : (cov * 215u) / 255u;
+                row[x] = wheel_blend(row[x], col, alpha);
+            }
+        }
+    }
+}
+
+static void draw_wheel_hub(canvas c) {
+    const float r_hub = (float)WHEEL_R_HUB;
+    const float r_hub2 = r_hub * r_hub;
+    const float inv_2r = 0.5f / r_hub;
+    int x0 = WHEEL_CX - WHEEL_R_HUB - 2, x1 = WHEEL_CX + WHEEL_R_HUB + 2;
+    int y0 = WHEEL_CY - WHEEL_R_HUB - 2, y1 = WHEEL_CY + WHEEL_R_HUB + 2;
+    if (x0 < c.clip_x0) x0 = c.clip_x0;
+    if (y0 < c.clip_y0) y0 = c.clip_y0;
+    if (x1 > c.clip_x1) x1 = c.clip_x1;
+    if (y1 > c.clip_y1) y1 = c.clip_y1;
+    for (int y = y0; y < y1; y++) {
+        float dy = (float)(y - WHEEL_CY);
+        uint32_t *row = c.pixels + (size_t)y * WIDTH;
+        for (int x = x0; x < x1; x++) {
+            float dx = (float)(x - WHEEL_CX);
+            float r2 = dx * dx + dy * dy;
+            if (r2 > (r_hub + 2.0f) * (r_hub + 2.0f))
+                continue;
+            float sdf = (r_hub2 - r2) * inv_2r;
+            if (sdf <= -0.75f)
+                continue;
+            unsigned cov = sdf >= 0.75f ? 255u : (unsigned)((sdf + 0.75f) * (255.0f / 1.5f));
+            int border = sdf < 2.5f;
+            uint32_t col = border ? RULE : 0x0e1014u;
+            unsigned alpha = border ? (cov * 230u) / 255u : (cov * 235u) / 255u;
+            row[x] = wheel_blend(row[x], col, alpha);
+        }
+    }
+}
+
+static void draw_wheel_label(const panel_view *v, canvas c, int i, int chosen) {
+    centred(c, wheel_pos[i][0], wheel_pos[i][1] + 10, 28, chosen ? INK : WHITE, wheel_name(v, i), chosen);
 }
 
 static void draw_wheel_drives(const panel_view *v, canvas c) {
     /* The drives sit in the hub: free space is a glance away without a place on every screen. */
     int n = v->catalog ? v->catalog->drive_count : 0;
-    n = n > 6 ? 6 : n;
+    n = n > 4 ? 4 : n;
     for (int i = 0; i < n; i++) {
         char buffer[128];
         const drive *d = &v->catalog->drives[i];
-        snprintf(buffer, sizeof(buffer), tr(v, "%s · %.0f GB free", "%s · %.0f GB libres"), d->label,
+        snprintf(buffer, sizeof(buffer), tr(v, "%s · %.0f GB", "%s · %.0f GB"), d->label,
                  d->free_bytes / 1073741824.0);
-        centred(c, 960, 550 - n * 22 + i * 44, 30, MUTED, buffer, 0);
+        centred(c, WHEEL_CX, WHEEL_CY + 7 - (n - 1) * 16 + i * 32, 20, MUTED, buffer, 0);
     }
 }
 
 /* The app-wide actions around a circle, over whatever was on screen (PANEL-2). */
-static void show_wheel(const panel_view *v, canvas c) {
+static void show_log(const panel_view *v, canvas c) {
+    header(v, c);
+    heading(c, tr(v, "Log", "Registro (Log)"));
+    if (!v->log_ready) {
+        message(c, v->loading_log ? tr(v, "Reading log…", "Leyendo el log…")
+                                  : tr(v, "No log available yet", "Aún no hay ningún log disponible"),
+                tr(v, "Press Cross to refresh, or Circle to go back.",
+                   "Pulsa X para actualizar o Círculo para volver."));
+        return;
+    }
+    char meta[128];
+    int first_line = v->log_scroll + 1;
+    int last_line = v->log_scroll + LOG_VISIBLE_LINES;
+    if (last_line > v->log_lines)
+        last_line = v->log_lines;
+    if (v->log_lines > 0)
+        snprintf(meta, sizeof(meta), tr(v, "Lines %d–%d of %d", "Líneas %d–%d de %d"),
+                 first_line, last_line, v->log_lines);
+    else
+        snprintf(meta, sizeof(meta), "%s", tr(v, "Empty log", "Log vacío"));
+    right_aligned(c, RIGHT, 164, 28, MUTED, meta);
+    fill(c, LEFT, 184, RIGHT - LEFT, 1, RULE);
+
+    const char *p = v->log_text ? v->log_text : "";
+    int line_no = 0;
+    while (*p && line_no < v->log_scroll) {
+        if (*p == '\n')
+            line_no++;
+        p++;
+    }
+    char row[256];
+    for (int i = 0; i < LOG_VISIBLE_LINES && *p; i++) {
+        const char *nl = strchr(p, '\n');
+        size_t len = nl ? (size_t)(nl - p) : strlen(p);
+        if (len >= sizeof(row))
+            len = sizeof(row) - 1;
+        memcpy(row, p, len);
+        row[len] = 0;
+        uint32_t col = strstr(row, "ERROR") || strstr(row, "corrupt") || strstr(row, "failed") ? RED :
+                       strstr(row, "[notify]") || strstr(row, "warn") || strstr(row, "not connected") ? GOLD :
+                       TEXT;
+        text(c, LEFT, 224 + i * 38, RIGHT - LEFT, 24, col, row);
+        if (!nl)
+            break;
+        p = nl + 1;
+    }
+}
+
+static void draw_wheel_unselected_base(const panel_view *v, canvas c) {
     shade(c, 0, 0, WIDTH, HEIGHT, INK, 240);
-    for (int i = 0; i < WHEEL_ITEMS; i++)
-        draw_wheel_pill_content(v, c, i);
+    draw_wheel_hub(c);
     draw_wheel_drives(v, c);
+    for (int i = 0; i < WHEEL_ITEMS; i++) {
+        draw_wheel_sector_shape(c, i, 0);
+        draw_wheel_label(v, c, i, 0);
+    }
+}
+
+static void show_wheel(const panel_view *v, canvas c) {
+    draw_wheel_unselected_base(v, c);
+    if (v->wheel_at >= 0 && v->wheel_at < WHEEL_ITEMS) {
+        draw_wheel_sector_shape(c, v->wheel_at, 1);
+        draw_wheel_label(v, c, v->wheel_at, 1);
+    }
 }
 
 static void footer(const panel_view *v, canvas c) {
@@ -824,9 +1030,16 @@ static void footer(const panel_view *v, canvas c) {
             hints[n++] = (hint){CROSS, "", tr(v, "Use Lodestar", "Usar Lodestar")};
         hints[n++] = (hint){KEY, "L2", tr(v, "Wheel", "Rueda")};
         hints[n++] = (hint){CIRCLE, "", tr(v, "Browse without registering", "Ver sin registrar")};
+    } else if (v->page == LOGVIEW) {
+        hints[n++] = (hint){KEY, "↑ ↓", tr(v, "Scroll", "Desplazar")};
+        hints[n++] = (hint){KEY, "L1 R1", tr(v, "Page", "Página")};
+        hints[n++] = (hint){CROSS, "", tr(v, "Refresh", "Actualizar")};
+        hints[n++] = (hint){CIRCLE, "", tr(v, "Back", "Volver")};
     } else {
-        if (v->page == LIBRARY && !v->online)
+        if (v->page == LIBRARY && !v->online) {
             hints[n++] = (hint){CROSS, "", tr(v, "Reconnect", "Reconectar")};
+            hints[n++] = (hint){TRIANGLE, "", tr(v, "Log", "Log")};
+        }
         if (games) {
             hints[n++] = (hint){KEY, "‹ ›", tr(v, "Jump by letter", "Saltar de letra")};
         }
@@ -834,8 +1047,12 @@ static void footer(const panel_view *v, canvas c) {
             hints[n++] = (hint){KEY, "L1 R1", tr(v, "Section", "Sección")};
         if (games || v->page == DETAIL)
             hints[n++] = (hint){PLAIN, "", tr(v, "Hold to confirm", "Mantén para confirmar")};
-        if (v->page == SETTINGS)
+        if (v->page == SETTINGS) {
             hints[n++] = (hint){CROSS, "", tr(v, "Select", "Elegir")};
+            if (v->config_ready && v->config && v->config->restored_count > 0)
+                hints[n++] = (hint){SQUARE, "", tr(v, "Re-add returned", "Re-añadir devueltos")};
+            hints[n++] = (hint){TRIANGLE, "", tr(v, "View log", "Ver log")};
+        }
         if (v->page == DOWNLOADS && !v->link_writing && v->links_ready && v->links->configured) {
             hints[n++] = (hint){CROSS, "", *v->entered_url ? tr(v, "Queue link", "Poner en cola") :
                                            tr(v, "Enter link", "Introducir enlace")};
@@ -864,6 +1081,8 @@ void panel_draw(const panel_view *v, canvas c) {
         show_settings(v, c);
     else if (v->page == PHONE)
         show_phone(v, c);
+    else if (v->page == LOGVIEW)
+        show_log(v, c);
     else
         show_downloads(v, c);
     if (v->wheel)
@@ -876,11 +1095,10 @@ rect panel_footer_rect(void) { return (rect){0, LIST_BOTTOM, WIDTH, HEIGHT - LIS
 rect panel_section_bar_rect(void) { return (rect){LEFT - 8, 114, WIDTH - (LEFT - 8), 76}; }
 rect panel_list_rect(void) { return (rect){LEFT - EDGE, LIST_TOP, RIGHT - LEFT + 2 * EDGE, LIST_BOTTOM - LIST_TOP}; }
 
-rect panel_wheel_pill_rect(int idx) {
+rect panel_wheel_sector_rect(int idx) {
     if (idx < 0 || idx >= WHEEL_ITEMS)
         return (rect){0, 0, 0, 0};
-    return (rect){wheel_pos[idx][0] - PANEL_WHEEL_W / 2, wheel_pos[idx][1] - PANEL_WHEEL_H / 2,
-                  PANEL_WHEEL_W, PANEL_WHEEL_H};
+    return wheel_rects[idx];
 }
 
 int panel_open_row_y(const panel_view *v) {
@@ -926,6 +1144,8 @@ rect panel_settings_body_rect(void) { return (rect){424, 232, WIDTH - 424, 336};
 rect panel_settings_row_rect(int row, int count) {
     if (row == count)
         return (rect){424, 256 + 60 * count, 800, 54};
+    if (row == count + 1)
+        return (rect){424, 316 + 60 * count, 800, 54};
     return (rect){424, 232 + 60 * row, 800, 54};
 }
 
@@ -1051,38 +1271,43 @@ void panel_draw_cover_region(const panel_view *v, canvas c, const char *id, rect
     cover(v, sub, found, r.x, r.y, r.w);
 }
 
-void panel_draw_wheel_open(const panel_view *v, canvas c, uint32_t *pill_bg[WHEEL_ITEMS]) {
+void panel_draw_wheel_open(const panel_view *v, canvas c, uint32_t *wheel_base) {
     /* Clear the old footer strip to ground before dimming so old footer text does not bleed through. */
     rect f = panel_footer_rect();
     background_rect(c, f.x, f.y, f.w, f.h);
-    shade(c, 0, 0, WIDTH, HEIGHT, INK, 240);
-    for (int i = 0; i < WHEEL_ITEMS; i++) {
-        if (!pill_bg[i])
-            continue;
-        rect p = panel_wheel_pill_rect(i);
-        size_t row_bytes = (size_t)p.w * sizeof(*c.pixels);
-        for (int row = 0; row < p.h; row++)
-            memcpy(pill_bg[i] + (size_t)row * (size_t)p.w,
-                   c.pixels + (size_t)(p.y + row) * WIDTH + p.x, row_bytes);
+    draw_wheel_unselected_base(v, c);
+    if (wheel_base) {
+        size_t row_bytes = (size_t)PANEL_WHEEL_BOX_W * sizeof(*c.pixels);
+        for (int row = 0; row < PANEL_WHEEL_BOX_H; row++)
+            memcpy(wheel_base + (size_t)row * PANEL_WHEEL_BOX_W,
+                   c.pixels + (size_t)(PANEL_WHEEL_BOX_Y + row) * WIDTH + PANEL_WHEEL_BOX_X, row_bytes);
     }
-    for (int i = 0; i < WHEEL_ITEMS; i++)
-        draw_wheel_pill_content(v, c, i);
-    draw_wheel_drives(v, c);
+    if (v->wheel_at >= 0 && v->wheel_at < WHEEL_ITEMS) {
+        draw_wheel_sector_shape(c, v->wheel_at, 1);
+        draw_wheel_label(v, c, v->wheel_at, 1);
+    }
     footer(v, c);
 }
 
-void panel_draw_wheel_pill(const panel_view *v, canvas c, int idx, const uint32_t *pill_bg) {
+void panel_draw_wheel_restore(canvas c, int idx, const uint32_t *wheel_base) {
+    if (idx < 0 || idx >= WHEEL_ITEMS || !wheel_base)
+        return;
+    rect r = panel_wheel_sector_rect(idx);
+    int bx = r.x - PANEL_WHEEL_BOX_X;
+    int by = r.y - PANEL_WHEEL_BOX_Y;
+    size_t row_bytes = (size_t)r.w * sizeof(*c.pixels);
+    for (int row = 0; row < r.h; row++)
+        memcpy(c.pixels + (size_t)(r.y + row) * WIDTH + r.x,
+               wheel_base + (size_t)(by + row) * PANEL_WHEEL_BOX_W + bx, row_bytes);
+}
+
+void panel_draw_wheel_selected(const panel_view *v, canvas c, int idx) {
     if (idx < 0 || idx >= WHEEL_ITEMS)
         return;
-    rect p = panel_wheel_pill_rect(idx);
-    canvas sub = canvas_clip(c.pixels, p);
-    if (v->wheel_at != idx && pill_bg) {
-        size_t row_bytes = (size_t)p.w * sizeof(*c.pixels);
-        for (int row = 0; row < p.h; row++)
-            memcpy(c.pixels + (size_t)(p.y + row) * WIDTH + p.x,
-                   pill_bg + (size_t)row * (size_t)p.w, row_bytes);
-    }
-    draw_wheel_pill_content(v, sub, idx);
+    rect r = panel_wheel_sector_rect(idx);
+    canvas sub = canvas_clip(c.pixels, r);
+    draw_wheel_sector_shape(sub, idx, 1);
+    draw_wheel_label(v, sub, idx, 1);
 }
 
 void panel_draw_detail_verbs_region(const panel_view *v, canvas c) {
@@ -1118,14 +1343,16 @@ void panel_draw_settings_body_region(const panel_view *v, canvas c) {
     canvas sub = canvas_clip(c.pixels, r);
     background(sub);
     int count = setting_start[v->category + 1] - setting_start[v->category];
-    for (int i = 0; i <= count; i++)
+    int max_row = v->category == 2 ? count + 1 : count;
+    for (int i = 0; i <= max_row; i++)
         draw_setting_row(v, sub, i, count);
     draw_setting_help(v, sub, count);
 }
 
 void panel_draw_settings_row_region(const panel_view *v, canvas c, int row) {
     int count = setting_start[v->category + 1] - setting_start[v->category];
-    if (row < 0 || row > count)
+    int max_row = v->category == 2 ? count + 1 : count;
+    if (row < 0 || row > max_row)
         return;
     rect r = panel_settings_row_rect(row, count);
     canvas sub = canvas_clip(c.pixels, r);

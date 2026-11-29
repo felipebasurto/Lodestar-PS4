@@ -37,6 +37,8 @@ enum panel_task {
     TASK_DESTS,
     TASK_ENQUEUE,
     TASK_ADDR,
+    TASK_LOG,
+    TASK_STOP,
 };
 
 enum ime_target { IME_NONE = 0, IME_SEARCH, IME_URL };
@@ -63,6 +65,7 @@ typedef struct {
     int err_stage;
     int err_no;
     int64_t elapsed_ms;
+    char path[96]; /* copy of the request path, so replies can be told apart */
     char message[384];
     library *catalog;
     settings config;
@@ -73,7 +76,10 @@ typedef struct {
     coexist_info coexist;
     int db_corrupt;
     char db_corrupt_reason[160];
+    int64_t notice_ts;
+    char notice_text[256];
     char local_url[48];
+    char *log_text;
 } panel_result;
 
 typedef struct {
@@ -106,6 +112,8 @@ typedef struct {
     coexist_info coexist;
     int db_corrupt;
     char db_corrupt_reason[160];
+    int64_t last_notice_ts;
+    int last_notice_init;
     int coexist_prompt, coexist_dismissed;
     int spanish, online, config_ready, selected, in_sidebar, visible_count;
     int indices[GAME_LIMIT], counts[SECTIONS], category, setting_row;
@@ -122,8 +130,12 @@ typedef struct {
     artwork artwork_cache[ART_SLOTS];
     unsigned next_art;
     uint32_t art_slot_gen;
-    uint32_t catalog_gen, art_gen, links_gen, config_gen, dests_gen;
+    uint32_t catalog_gen, art_gen, links_gen, config_gen, dests_gen, log_gen;
     char art_last_id[10];
+
+    char *log_text;
+    int log_ready, log_scroll, log_lines;
+    enum page log_back;
 
     char query[256], feedback[384];
     char entered_url[2048], local_url[48];

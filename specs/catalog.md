@@ -41,3 +41,10 @@ games/updates are meaningless input and are not preserved as grouping evidence.
 Check: test (external persisted catalog format and grouping behavior). Tests:
 `test/catalog_test.c` existing service/add-on grouping cases.
 Source: catalog memory audit 2026-11-25.
+### CAT-5: persisted catalog evidence is strict or rescanned
+A saved catalog line is external input. Numeric fields must be complete decimal/hex values in range,
+field counts must be exact, overlong strings are damaged rather than silently truncated, and category,
+title/content and service-list consistency must hold. A malformed or truncated line is ignored so the
+title's packages are read again; it never becomes authoritative grouping evidence.
+Check: test (external persisted format and large input space). Test: `test/catalog_test.c` malformed-cache cases.
+Source: strict cache audit 2026-11-29.

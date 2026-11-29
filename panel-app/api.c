@@ -306,11 +306,37 @@ static void parse_coexist_obj(jv_t root, coexist_info *out) {
         snprintf(out->detected, sizeof(out->detected), "PS4Mount");
 }
 
+static void parse_latest_notice(jv_t root, int64_t *ts, char *text, size_t cap) {
+    if (ts)
+        *ts = 0;
+    if (text && cap)
+        text[0] = 0;
+    jv_t list, first;
+    if (!jv_get(root, "notices", &list) && !jv_array_next(&list, &first)) {
+        if (ts)
+            *ts = (int64_t)jv_get_int(first, "ts", 0);
+        if (text && cap)
+            jv_get_string(first, "text", text, cap);
+    }
+}
+
+int api_latest_notice(const response *res, int64_t *ts, char *text, size_t cap) {
+    jv_t root;
+    if (object(res, 200, &root))
+        return -1;
+    parse_latest_notice(root, ts, text, cap);
+    return 0;
+}
+
 int api_library(const response *res, library *out) {
     jv_t root, games, drives, row;
     if (object(res, 200, &root) || jv_get(root, "games", &games) || games.n < 2 ||
         games.p[0] != '[' || games.p[games.n - 1] != ']')
         return -1;
+    /* Reset the accumulators so a caller can reuse a struct without zeroing it first. */
+    out->count = 0;
+    out->drive_count = 0;
+    out->overflow = 0;
     char lang[8];
     jv_get_string(root, "lang", lang, sizeof(lang));
     out->spanish = !strcmp(lang, "es");
@@ -320,6 +346,7 @@ int api_library(const response *res, library *out) {
     jv_get_string(root, "version", out->version, sizeof(out->version));
     parse_activity_obj(root, &out->activity);
     parse_coexist_obj(root, &out->coexist);
+    parse_latest_notice(root, &out->notice_ts, out->notice_text, sizeof(out->notice_text));
 
     if (!jv_get(root, "drives", &drives)) {
         for (; out->drive_count < DRIVE_LIMIT && !jv_array_next(&drives, &row); out->drive_count++) {
@@ -372,6 +399,7 @@ int api_settings(const response *res, settings *out) {
         .klog = boolean(root, "klog", 0),
         .batch = boolean(root, "batch", 0),
         .batch_size = batch_size >= 1 && batch_size <= 50 ? batch_size : 5,
+        .restored_count = (int)jv_get_int(root, "restored_count", 0),
     };
     return 0;
 }
@@ -449,5 +477,15 @@ int api_destinations(const response *res, destinations *out) {
         jv_get_string(row, "label", out->items[out->count].label, sizeof(out->items[out->count].label));
         out->count++;
     }
+    return 0;
+}
+
+int api_log(const response *res, char *out, size_t cap) {
+    if (!out || !cap)
+        return -1;
+    out[0] = 0;
+    jv_t root;
+    if (object(res, 200, &root) || jv_get_string(root, "log", out, cap))
+        return -1;
     return 0;
 }

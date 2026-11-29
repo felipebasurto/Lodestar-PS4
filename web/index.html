@@ -379,7 +379,7 @@ var labels = {ready: 'Ready to play', restart: 'Restart to play', running: 'Runn
 /* What a state that needs explaining means and what to do about it (PANEL-9). */
 function stateHelp(g) {
   if (g.state === 'restart') return t('Restart the console once to play it (not rest mode), then make sure Lodestar is loaded.');
-  if (g.state === 'offline') return t('On {0}, which is not connected. Connect it to play.', g.storage);
+  if (g.state === 'offline') return t('On {0}, which is not connected. Check the drive cable/LED, reconnect it, or restart the PS4 if needed.', g.storage);
   if (g.state === 'duplicate') return t('Another copy of this game is in use. Keep only one.');
   if (g.state === 'pending') return t('Lodestar still has to add it. If it stays like this, check the log.');
   if (g.state === 'internal') return t('Installed the normal way. Lodestar leaves it alone.');
@@ -423,12 +423,13 @@ function startRestore(size, body) {
 
 /* page: the game's page, where restoring its original files is offered too (a seldom
  * needed undo, kept off the cards) */
+function restorable(g) { return g.state !== 'internal' && g.state !== 'offline' && !g.in_place; }
 function actions(g, page) {
   var act = '';
   if (g.state === 'removed') act = '<button class="primary" data-a="mount" data-t="' + g.title_id + '">' + t('Add to library') + '</button>';
   else if (g.state === 'ready' || g.state === 'restart') act = '<button class="danger" data-a="unmount" data-t="' + g.title_id + '">' + t('Remove from library') + '</button>';
   else if (g.state === 'running') act = '<button disabled>' + t('Close the game to remove it') + '</button>';
-  if (page && g.state !== 'internal' && g.state !== 'offline' && !g.in_place) /* the pkgs of an absent drive cannot move */
+  if (page && restorable(g)) /* the pkgs of an absent drive cannot move */
     act += '<button data-a="restore" data-t="' + g.title_id + '">' + t('Restore original files') + '</button>' +
       '<div class="meta" style="flex-basis:100%">' + t('Takes the game off the console and puts its pkgs back where they were, with the names they had. Nothing is deleted.') + '</div>';
   if (busy[g.title_id]) act = '<button disabled>' + t('Please wait…') + '</button>';
@@ -446,8 +447,18 @@ function selectCover(tid) {
   if (next) next.setAttribute('aria-pressed', 'true');
   shelfSelectedEl = next;
 }
+/* The empty state's buttons offer what this console can do right now. Links are
+ * discovered after the games answer, so they are synced outside render() too. */
+function syncEmptyActions() {
+  var eb = $('empty-btns');
+  if (!eb) return;
+  eb.hidden = $('sendbtn').hidden && $('linkbtn').hidden;
+  $('empty-send').hidden = $('sendbtn').hidden;
+  $('empty-links').hidden = $('linkbtn').hidden;
+}
 function render() {
   var visible = [];
+  var focusState = document.activeElement.getAttribute('data-f'), focusPlatform = document.activeElement.getAttribute('data-p');
   var q = $('q').value.toLowerCase(), html = '', shown = 0, counts = {}, pcounts = {};
   games.slice().sort(byName).forEach(function (g) {
     counts[g.state] = (counts[g.state] || 0) + 1;
@@ -473,13 +484,7 @@ function render() {
   }
   $('no-matches').hidden = shown > 0 || !games.length;
   $('empty').hidden = games.length > 0;
-  /* the empty state's buttons offer what this console can do right now */
-  var eb = $('empty-btns');
-  if (eb) {
-    eb.hidden = $('sendbtn').hidden && $('linkbtn').hidden;
-    $('empty-send').hidden = $('sendbtn').hidden;
-    $('empty-links').hidden = $('linkbtn').hidden;
-  }
+  syncEmptyActions();
   var s = '<span data-f="" tabindex="0" role="button"' + (filter ? '' : ' class="on"') + '>' + t('{0} game(s)', games.length) + '</span>';
   for (var k in counts) s += '<span data-f="' + k + '" tabindex="0" role="button"' + (filter === k ? ' class="on"' : '') + '>' + esc(label(k)) + ': ' + counts[k] + '</span>';
   if (s !== shelfStates) { $('summary').innerHTML = s; shelfStates = s; }
@@ -494,6 +499,10 @@ function render() {
   $('platforms').hidden = !ps;
   if (pfilter && !pcounts[pfilter]) { pfilter = ''; render(); return; }
   if (filter && !counts[filter]) { filter = ''; render(); }
+  if (document.activeElement === document.body) {
+    if (focusState !== null) focusChip('summary', 'data-f', focusState);
+    else if (focusPlatform !== null) focusChip('platforms', 'data-p', focusPlatform);
+  }
   renderRestart();
 }
 function gameBy(tid) { for (var i = 0; i < games.length; i++) if (games[i].title_id === tid) return games[i]; return null; }
@@ -513,23 +522,31 @@ function showGame(tid) {
   $('g-actions').innerHTML = actions(g, true);
   $('gamedlg').showModal();
 }
+/* A chosen chip is redrawn with the list. Put focus back on its replacement;
+ * otherwise keyboard/controller users lose their place after one activation. */
+function focusChip(box, attr, value) {
+  var chips = $(box).querySelectorAll('span[' + attr + ']');
+  for (var i = 0; i < chips.length; i++) if (chips[i].getAttribute(attr) === value) { chips[i].focus(); return; }
+}
+function chooseState(value) { filter = value; render(); focusChip('summary', 'data-f', value); }
+function choosePlatform(value) { pfilter = value; render(); focusChip('platforms', 'data-p', value); }
 $('summary').addEventListener('click', function (e) {
   var c = e.target.closest('span[data-f]');
-  if (c) { filter = c.getAttribute('data-f'); render(); }
+  if (c) chooseState(c.getAttribute('data-f'));
 });
 $('platforms').addEventListener('click', function (e) {
   var c = e.target.closest('span[data-p]');
-  if (c) { pfilter = c.getAttribute('data-p'); render(); }
+  if (c) choosePlatform(c.getAttribute('data-p'));
 });
 $('platforms').addEventListener('keydown', function (e) {
   if (e.key !== 'Enter' && e.key !== ' ' && e.key !== 'Spacebar') return;
   var c = e.target.closest('span[data-p]');
-  if (c) { e.preventDefault(); pfilter = c.getAttribute('data-p'); render(); }
+  if (c) { e.preventDefault(); choosePlatform(c.getAttribute('data-p')); }
 });
 $('summary').addEventListener('keydown', function (e) {
   if (e.key !== 'Enter' && e.key !== ' ' && e.key !== 'Spacebar') return;
   var c = e.target.closest('span[data-f]');
-  if (c) { e.preventDefault(); filter = c.getAttribute('data-f'); render(); }
+  if (c) { e.preventDefault(); chooseState(c.getAttribute('data-f')); }
 });
 $('restart-filter').onclick = function () {
   filter = filter === 'restart' ? '' : 'restart';
@@ -817,7 +834,8 @@ $('s-restore').onclick = function () {
   if (!size) return;
   if (!confirm(t('WARNING: this restores the original files of ALL {0} games: their pkgs (game, update and add-ons) go back ' +
       'where they were, with the names they had.\n\nThe open game is closed now, without saving. All Lodestar games leave ' +
-      'the console, {1} at a time, and Lodestar stops using these pkgs. Nothing is deleted.\n\nContinue?', games.length, size))) return;
+      'the console, {1} at a time, and Lodestar stops using these pkgs. Nothing is deleted.\n\nContinue?',
+      games.filter(restorable).length, size))) return;
   startRestore(size);
 };
 function pickUpdate() {
@@ -831,7 +849,7 @@ $('s-pick').onclick = function () {
   if (!restoreSize()) return;
   var rows = '';
   games.forEach(function (g) {
-    if (g.state === 'internal' || g.state === 'offline') return;
+    if (!restorable(g)) return;
     rows += '<tr><td class="c"><input type="checkbox" value="' + g.title_id + '"></td>' +
       '<td>' + esc(g.name) + '<div class="meta">' + g.title_id + ' · ' + esc(g.source) + '</div></td>' +
       '<td>' + esc(movedBack(g)) + '</td></tr>';
@@ -1106,6 +1124,7 @@ function linkAct(action, query, body, password) {
 function renderLinks() {
   var l = links, job = l.job || {}, jobs = l.jobs || [];
   $('linkbtn').hidden = !l.configured;
+  syncEmptyActions();
   var waiting = jobs.filter(function (x) { return x.state === 'queued'; }).length;
   $('linkbar').style.display = job.busy ? 'flex' : 'none';
   if (job.busy) {

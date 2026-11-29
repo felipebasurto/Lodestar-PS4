@@ -297,12 +297,31 @@ int http_parse_url(const char *url, http_url_t *u) {
     memcpy(u->host, h, hl);
     h += hl;
     if (*h == ':') {
-        u->port = atoi(h + 1);
-        h += 1 + strspn(h + 1, "0123456789");
+        const char *digits = h + 1;
+        size_t dl = strspn(digits, "0123456789");
+        if (!dl)
+            return -1;
+        char port[8];
+        if (dl >= sizeof(port))
+            return -1;
+        memcpy(port, digits, dl);
+        port[dl] = 0;
+        u->port = atoi(port);
+        h = digits + dl;
     }
+    if (*h && *h != '/')
+        return -1;
     if (u->port <= 0 || u->port > 65535)
         return -1;
     u->path = *h == '/' ? h : "/";
+    /* host and path go into HTTP headers and the request line: no control characters,
+     * spaces, or userinfo text that would change what they mean */
+    for (const char *p = u->host; *p; p++)
+        if ((unsigned char)*p <= 0x20 || (unsigned char)*p == 0x7f || *p == '@')
+            return -1;
+    for (const char *p = u->path; *p; p++)
+        if ((unsigned char)*p <= 0x20 || (unsigned char)*p == 0x7f)
+            return -1;
     return 0;
 }
 
@@ -321,7 +340,20 @@ void http_escape(buf_t *out, const char *s) {
 
 void http_resp_free(http_resp_t *r) { buf_free(&r->body); }
 
-/* The value of header name in the header block, copied to out. 0 when present. */
+/* How many times a header is in the block: conflicting framing must not be guessed at. */
+static int header_count(const char *head, const char *name) {
+    size_t nl = strlen(name);
+    int count = 0;
+    for (const char *p = strchr(head, '\n'); p; p = strchr(p, '\n')) {
+        p++;
+        if (!strncasecmp(p, name, nl) && p[nl] == ':')
+            count++;
+    }
+    return count;
+}
+
+/* The value of header name in the header block, copied to out. 0 when present whole,
+ * 1 when it does not fit (a truncated framing value must never be guessed). */
 static int header(const char *head, const char *name, char *out, size_t n) {
     size_t nl = strlen(name);
     for (const char *p = strchr(head, '\n'); p; p = strchr(p, '\n')) {
@@ -331,7 +363,7 @@ static int header(const char *head, const char *name, char *out, size_t n) {
             v += strspn(v, " \t");
             size_t l = strcspn(v, "\r\n");
             if (l >= n)
-                l = n - 1;
+                return 1;
             memcpy(out, v, l);
             out[l] = 0;
             return 0;
@@ -379,17 +411,22 @@ static int rd_fill(reader_t *rd) {
 
 static int rd_line(reader_t *rd, char *line, size_t n) {
     size_t o = 0;
+    int cut = 0;
     for (;;) {
         if (rd_fill(rd) <= 0)
             return -1;
         char ch = (char)rd->buf[rd->pos++];
         if (ch == '\n')
             break;
-        if (ch != '\r' && o + 1 < n)
-            line[o++] = ch;
+        if (ch != '\r') {
+            if (o + 1 < n)
+                line[o++] = ch;
+            else
+                cut = 1;
+        }
     }
     line[o] = 0;
-    return 0;
+    return cut ? -2 : 0;
 }
 
 /* The body: chunked, of a known length, or up to the end of the connection. */
@@ -401,12 +438,25 @@ static int read_body(reader_t *rd, body_t *b, int chunked, uint64_t length, char
                 conn_err(rd->c, "the answer was cut", err, n);
                 return -1;
             }
-            uint64_t left = strtoull(line, NULL, 16);
+            errno = 0;
+            char *end;
+            int first_hex = (line[0] >= '0' && line[0] <= '9') || (line[0] >= 'a' && line[0] <= 'f') ||
+                            (line[0] >= 'A' && line[0] <= 'F');
+            uint64_t left = strtoull(line, &end, 16);
+            if (!first_hex || end == line || errno == ERANGE || (*end && *end != ';')) {
+                snprintf(err, n, "the answer's chunking is damaged");
+                return -1;
+            }
             if (!left) {
                 /* the trailers up to the empty line: the connection may carry another request */
-                while (!rd_line(rd, line, sizeof(line)) && line[0])
-                    ;
-                return 0;
+                for (;;) {
+                    if (rd_line(rd, line, sizeof(line))) {
+                        conn_err(rd->c, "the answer was cut", err, n);
+                        return -1;
+                    }
+                    if (!line[0])
+                        return 0;
+                }
             }
             while (left) {
                 if (rd_fill(rd) <= 0) {
@@ -421,7 +471,10 @@ static int read_body(reader_t *rd, body_t *b, int chunked, uint64_t length, char
                 rd->pos += take;
                 left -= take;
             }
-            rd_line(rd, line, sizeof(line)); /* the chunk's CRLF */
+            if (rd_line(rd, line, sizeof(line)) || line[0]) {
+                conn_err(rd->c, "the answer was cut", err, n);
+                return -1;
+            }
         }
     }
     uint64_t got = 0;
@@ -474,8 +527,14 @@ static int request_on(conn_t *c, const http_req_t *q, const http_url_t *u, int k
     *answered = *reusable = 0;
     buf_t h = {0};
     int body = q->body_len || strcmp(q->method, "GET");
+    char host[300];
+    int default_port = u->tls ? 443 : 80;
+    if (u->port == default_port)
+        snprintf(host, sizeof(host), "%s", u->host);
+    else
+        snprintf(host, sizeof(host), "%s:%d", u->host, u->port);
     buf_printf(&h, "%s %s HTTP/1.1\r\nHost: %s\r\nUser-Agent: Lodestar\r\nConnection: %s\r\n", q->method, u->path,
-               u->host, keep ? "keep-alive" : "close");
+               host, keep ? "keep-alive" : "close");
     if (body)
         buf_printf(&h, "Content-Length: %zu\r\n", q->body_len);
     if (q->headers)
@@ -514,18 +573,24 @@ static int request_on(conn_t *c, const http_req_t *q, const http_url_t *u, int k
             goto out;
         }
         if (!hl && !strncmp(line, "HTTP/1.1 100", 12)) {
-            while (!rd_line(rd, line, sizeof(line)) && line[0])
-                ;
+            do {
+                if (rd_line(rd, line, sizeof(line))) {
+                    conn_err(c, "no answer", err, n);
+                    goto out;
+                }
+            } while (line[0]);
             continue;
         }
         if (!line[0])
             break;
         size_t ll = strlen(line);
-        if (hl + ll + 2 < HEAD_MAX) {
-            memcpy(head + hl, line, ll);
-            head[hl + ll] = '\n';
-            hl += ll + 1;
+        if (hl + ll + 2 >= HEAD_MAX) {
+            snprintf(err, n, "the answer's headers are too long");
+            goto out;
         }
+        memcpy(head + hl, line, ll);
+        head[hl + ll] = '\n';
+        hl += ll + 1;
     }
     head[hl] = 0;
     if (hl < 13 || strncmp(head, "HTTP/1.", 7) || head[7] < '0' || head[7] > '9' || head[8] != ' ' ||
@@ -537,8 +602,26 @@ static int request_on(conn_t *c, const http_req_t *q, const http_url_t *u, int k
     r->status = (head[9] - '0') * 100 + (head[10] - '0') * 10 + (head[11] - '0');
     *answered = 1;
     char v[64];
-    if (!header(head, "Content-Length", v, sizeof(v)))
-        r->length = strtoull(v, NULL, 10);
+    int lengths = header_count(head, "Content-Length"), encodings = header_count(head, "Transfer-Encoding");
+    if (lengths > 1 || encodings > 1 || (lengths && encodings)) {
+        snprintf(err, n, "the answer's framing is damaged");
+        goto out;
+    }
+    if (lengths) {
+        if (header(head, "Content-Length", v, sizeof(v))) {
+            snprintf(err, n, "the answer's length is damaged");
+            goto out;
+        }
+        errno = 0;
+        char *end;
+        r->length = strtoull(v, &end, 10);
+        while (*end == ' ' || *end == '\t')
+            end++;
+        if (v[0] < '0' || v[0] > '9' || end == v || *end || errno == ERANGE) {
+            snprintf(err, n, "the answer's length is damaged");
+            goto out;
+        }
+    }
     header(head, "Location", r->location, sizeof(r->location));
     header(head, "Range", r->range, sizeof(r->range));
     header(head, "Content-Range", r->content_range, sizeof(r->content_range));
@@ -546,10 +629,26 @@ static int request_on(conn_t *c, const http_req_t *q, const http_url_t *u, int k
     header(head, "Content-Type", r->type, sizeof(r->type));
     header(head, "ETag", r->etag, sizeof(r->etag));
     int chunked = 0;
-    if (!header(head, "Transfer-Encoding", v, sizeof(v))) {
+    if (encodings) {
+        if (header(head, "Transfer-Encoding", v, sizeof(v))) {
+            snprintf(err, n, "the answer's transfer encoding is damaged");
+            goto out;
+        }
         for (char *p = v; *p; p++)
             *p = (char)tolower((unsigned char)*p);
-        chunked = strstr(v, "chunked") != NULL;
+        /* chunked is the one transfer coding Lodestar decodes, and it must be the final one:
+         * anything else is not a body this client can delimit or understand */
+        char *p = v;
+        while (*p == ' ' || *p == '\t')
+            p++;
+        size_t tl = strlen(p);
+        while (tl && (p[tl - 1] == ' ' || p[tl - 1] == '\t'))
+            p[--tl] = 0;
+        chunked = !strcmp(p, "chunked");
+        if (!chunked) {
+            snprintf(err, n, "the answer's transfer encoding is not supported");
+            goto out;
+        }
     }
     int closing = !header(head, "Connection", v, sizeof(v)) && (v[0] == 'c' || v[0] == 'C');
     body_t b = {q, r, 0};

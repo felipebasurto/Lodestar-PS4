@@ -16,35 +16,65 @@ function badge(basket) {
   api.action.setBadgeBackgroundColor({ color: '#ff6a13' });
 }
 
-/* Whether the download goes to the console (resolves true once it is cancelled here). */
-function take(item, name) {
-  var kind = kindOf(name), url = item.finalUrl || item.url;
-  if (!kind || !/^https?:/i.test(url)) return Promise.resolve(false);
+function cancelDownload(id) {
+  api.downloads.cancel(id).then(function () { return api.downloads.erase({ id: id }); }).catch(function (e) {
+    console.log('cancel', e);
+  });
+}
+
+var basketChain = Promise.resolve();
+
+function basketTask(fn) {
+  var run = basketChain.then(function () { return settings().then(fn); });
+  basketChain = run.then(function () {}, function () {});
+  return run;
+}
+
+/* Whether the download goes to the console (resolves true when the browser must not keep it).
+ * A direct file is cancelled only after Lodestar accepts it: a refusal or an unreachable
+ * console must not make the user lose the browser download. Basket parts are cancelled at
+ * once because the basket itself is where they wait for the rest. */
+function takeOne(item, name, kind, url) {
   return settings().then(function (s) {
     if (!s.on || !s.host || !s.dest) return false;
     console.log('to the console:', name, url);
-    api.downloads.cancel(item.id).then(function () { return api.downloads.erase({ id: item.id }); }).catch(function (e) {
-      console.log('cancel', e);
-    });
     var line = lineOf(url, name);
-    /* name.rar is the first volume when its name.r00... are in the basket */
-    if (kind === 'file' && /\.rar$/i.test(name) && s.basket.some(function (b) { return b.base === baseOf(name); }))
-      kind = 'part';
-    if (kind === 'file') {
-      sendLinks(s.host, s.dest, [line], '').then(function (j) {
-        notify(j.ok ? msg('sent', [name]) : msg('refused', [j.message || '?']));
-        if (j.ok) relayKick();
-      }).catch(function (e) { notify(msg('unreachable', [s.host, e.message])); });
-      return true;
+    function finish(kind) {
+      if (kind === 'file') {
+        return sendLinks(s.host, s.dest, [line], '').then(function (j) {
+          notify(j.ok ? msg('sent', [name]) : msg('refused', [j.message || '?']));
+          if (!j.ok) return false;
+          cancelDownload(item.id);
+          relayKick();
+          return true;
+        }, function (e) { notify(msg('unreachable', [s.host, e.message])); return false; });
+      }
+      return basketTask(function (now) {
+        var basket = now.basket.filter(function (b) { return b.line !== line; });
+        basket.push({ line: line, name: name, base: baseOf(name) });
+        return save({ basket: basket }).then(function () { return basket; });
+      }).then(function (basket) {
+        /* the basket is the only place the part waits: cancel here only once it is stored */
+        cancelDownload(item.id);
+        badge(basket);
+        notify(msg('kept', [name, String(basket.length)]));
+        return true;
+      }, function () { return false; });
     }
-    var basket = s.basket.filter(function (b) { return b.line !== line; });
-    basket.push({ line: line, name: name, base: baseOf(name) });
-    return save({ basket: basket }).then(function () {
-      badge(basket);
-      notify(msg('kept', [name, String(basket.length)]));
-      return true;
-    });
+    /* name.rar is the first volume when its name.r00... are in the basket */
+    if (kind === 'file' && /\.rar$/i.test(name))
+      return basketTask(function (now) { return now.basket.some(function (b) { return b.base === baseOf(name); }); })
+        .then(function (hasParts) { return finish(hasParts ? 'part' : 'file'); });
+    return finish(kind);
   });
+}
+
+/* Downloads can arrive together. Basket reads and writes are serialized so two RAR
+ * parts never overwrite each other, without making one console transfer block the rest. */
+function take(item, name) {
+  var kind = kindOf(name), url = item.finalUrl || item.url;
+  if (!kind || !/^https?:/i.test(url)) return Promise.resolve(false);
+  return takeOne(item, name, kind, url);
 }
 
 if (api.downloads.onDeterminingFilename) {

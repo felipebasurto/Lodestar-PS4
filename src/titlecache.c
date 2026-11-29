@@ -1,6 +1,8 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later
  * Copyright (C) 2026 gasb07
  * The title cache: what each game is, kept between looks and between runs. */
+#include <errno.h>
+#include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -211,6 +213,8 @@ const title_info_t *title_cache_find(const char *root, const char *tid, uint64_t
 }
 
 title_info_t *title_cache_add(const char *root, const char *tid, uint64_t fp) {
+    if (strlen(root) >= MAX_ROOT || strlen(tid) >= sizeof(((title_info_t *)0)->title_id))
+        return NULL;
     if (!g_entries && !(g_entries = mem_alloc(MAX_ENTRIES * sizeof(*g_entries))))
         return NULL;
     if (!g_n)
@@ -301,12 +305,40 @@ static void sha_hex(char *out, const unsigned char *sha, size_t n) {
 static int unhex(const char *s, unsigned char *out, size_t n) {
     if (strlen(s) != n * 2)
         return -1;
-    for (size_t i = 0; i < n; i++) {
-        unsigned v;
-        if (sscanf(s + i * 2, "%2x", &v) != 1)
+    for (size_t i = 0; i < n * 2; i++) {
+        char c = s[i];
+        unsigned v = c >= '0' && c <= '9' ? (unsigned)(c - '0') : c >= 'a' && c <= 'f' ? (unsigned)(c - 'a' + 10) :
+                     c >= 'A' && c <= 'F' ? (unsigned)(c - 'A' + 10) : 16;
+        if (v == 16)
             return -1;
-        out[i] = (unsigned char)v;
+        if (!(i & 1))
+            out[i / 2] = 0;
+        out[i / 2] = (unsigned char)(out[i / 2] * 16 + v);
     }
+    return 0;
+}
+
+static int cache_drop(title_info_t *t) {
+    entry_t *e = (entry_t *)((char *)t - offsetof(entry_t, info));
+    if (e->info.dlc)
+        dlc_pool_free(e->info.dlc);
+    memset(&e->info, 0, sizeof(e->info));
+    e->used = 0;
+    return -1;
+}
+
+static int parse_u64(const char *s, uint64_t *out) {
+    if (!*s)
+        return -1;
+    for (const char *p = s; *p; p++)
+        if (*p < '0' || *p > '9')
+            return -1;
+    errno = 0;
+    char *end = NULL;
+    unsigned long long v = strtoull(s, &end, 10);
+    if (errno || !end || *end)
+        return -1;
+    *out = (uint64_t)v;
     return 0;
 }
 
@@ -319,7 +351,9 @@ int title_cache_save(const char *file, const char *root) {
     if (!dirty)
         return 0;
     char tmp[PATH_MAX + 8];
-    snprintf(tmp, sizeof(tmp), "%s.tmp", file);
+    int tn = snprintf(tmp, sizeof(tmp), "%s.tmp", file);
+    if (tn < 0 || (size_t)tn >= sizeof(tmp))
+        return -1;
     FILE *f = fopen(tmp, "w");
     if (!f)
         return -1;
@@ -331,10 +365,14 @@ int title_cache_save(const char *file, const char *root) {
         title_info_t *t = &e->info;
         char dir[PATH_MAX * 2], app[PATH_MAX * 2], patch[PATH_MAX * 2], issue[512];
         char marker_full[PATH_MAX + 160], marker[(PATH_MAX + 160) * 2], name[256];
+        char ver[16], game_ver[16], content_id[96];
         esc_text(dir, sizeof(dir), t->dir);
         esc_text(app, sizeof(app), t->app_path);
         esc_text(patch, sizeof(patch), t->patch_path);
         esc_text(issue, sizeof(issue), t->update_issue);
+        esc_text(ver, sizeof(ver), t->ver);
+        esc_text(game_ver, sizeof(game_ver), t->game_ver);
+        esc_text(content_id, sizeof(content_id), t->content_id);
         if (title_marker_full(marker_full, sizeof(marker_full), t->dir, t->marker_tail)) {
             fclose(f);
             unlink(tmp);
@@ -352,8 +390,8 @@ int title_cache_save(const char *file, const char *root) {
             snprintf(dlcs + strlen(dlcs), sizeof(dlcs) - strlen(dlcs), "%s%s:%s:%d", k ? "," : "",
                      t->dlc[k].title_id, t->dlc[k].content_id, t->dlc[k].install);
         fprintf(f, "%s\t%s\t%llx\t%s\t%s\t%s\t%d\t%s\t%s\t%s\t%s\t%u\t%llu\t%llu\t%s\t%s\t%u\t%s\t%d\t%s\t%d\t%s\n",
-                e->root, t->title_id, (unsigned long long)e->fp, dir, app, patch, t->has_patch, name, t->ver,
-                t->game_ver, t->content_id, t->system_ver, (unsigned long long)t->app_size,
+                e->root, t->title_id, (unsigned long long)e->fp, dir, app, patch, t->has_patch, name, ver,
+                game_ver, content_id, t->system_ver, (unsigned long long)t->app_size,
                 (unsigned long long)t->patch_size, issue, marker, t->sfo_len, sha, t->ndlc_tids, tids, t->ndlc, dlcs);
     }
     int rc = fclose(f);
@@ -397,14 +435,23 @@ static int load_line(char *line) {
         unesc_text(f[i]);
     unesc_text(f[14]);
     unesc_text(f[15]);
-    char *end = NULL;
-    unsigned long long fp = strtoull(f[2], &end, 16);
-    if (!end || *end || !fp)
+    if (!*f[2])
         return -1;
-    long n = atol(f[20]);
-    long ntids = atol(f[18]);
-    long sfo = atol(f[16]);
-    if (n < 0 || n > TITLE_DLC_MAX || ntids < 0 || ntids > TITLE_DLC_TIDS || sfo < 0 || sfo > 65536)
+    for (const char *x = f[2]; *x; x++)
+        if (!((*x >= '0' && *x <= '9') || (*x >= 'a' && *x <= 'f') || (*x >= 'A' && *x <= 'F')))
+            return -1;
+    char *end = NULL;
+    errno = 0;
+    unsigned long long fp = strtoull(f[2], &end, 16);
+    if (errno || !end || *end || !fp)
+        return -1;
+    uint64_t n, ntids, sfo, system_ver, app_size, patch_size;
+    if (parse_u64(f[20], &n) || parse_u64(f[18], &ntids) || parse_u64(f[16], &sfo) || parse_u64(f[11], &system_ver) ||
+        parse_u64(f[12], &app_size) || parse_u64(f[13], &patch_size))
+        return -1;
+    if (n > TITLE_DLC_MAX || ntids > TITLE_DLC_TIDS || sfo > 65536 || system_ver > UINT32_MAX)
+        return -1;
+    if (strcmp(f[6], "0") && strcmp(f[6], "1"))
         return -1;
     unsigned char sha[32];
     if (unhex(f[17], sha, sizeof(sha)))
@@ -415,59 +462,72 @@ static int load_line(char *line) {
     title_info_t *t = title_cache_add(f[0], f[1], (uint64_t)fp);
     if (!t)
         return -1;
+    if (strlen(f[3]) >= sizeof(t->dir) || strlen(f[4]) >= sizeof(t->app_path) || strlen(f[5]) >= sizeof(t->patch_path) ||
+        strlen(f[7]) >= sizeof(t->name) || strlen(f[8]) >= sizeof(t->ver) || strlen(f[9]) >= sizeof(t->game_ver) ||
+        strlen(f[10]) >= sizeof(t->content_id) || strlen(f[14]) >= sizeof(t->update_issue))
+        return cache_drop(t);
     snprintf(t->dir, sizeof(t->dir), "%s", f[3]);
     snprintf(t->app_path, sizeof(t->app_path), "%s", f[4]);
     snprintf(t->patch_path, sizeof(t->patch_path), "%s", f[5]);
-    t->has_patch = atoi(f[6]) != 0;
+    t->has_patch = f[6][0] == '1';
     snprintf(t->name, sizeof(t->name), "%s", f[7]);
     snprintf(t->ver, sizeof(t->ver), "%s", f[8]);
     snprintf(t->game_ver, sizeof(t->game_ver), "%s", f[9]);
     snprintf(t->content_id, sizeof(t->content_id), "%s", f[10]);
-    t->system_ver = (uint32_t)strtoul(f[11], NULL, 10);
-    t->app_size = strtoull(f[12], NULL, 10);
-    t->patch_size = strtoull(f[13], NULL, 10);
+    t->system_ver = (uint32_t)system_ver;
+    t->app_size = app_size;
+    t->patch_size = patch_size;
     snprintf(t->update_issue, sizeof(t->update_issue), "%s", f[14]);
     snprintf(t->marker_tail, sizeof(t->marker_tail), "%s", marker_tail);
     t->sfo_len = (uint32_t)sfo;
     memcpy(t->sfo_sha, sha, sizeof(sha));
+    if (!ntids && f[19][0])
+        return cache_drop(t);
     for (int k = 0; k < (int)ntids; k++) {
         char *comma = strchr(f[19], ',');
         size_t l = comma ? (size_t)(comma - f[19]) : strlen(f[19]);
         if (!l || l >= sizeof(t->dlc_tids[0]))
-            return 0; /* the rest is dropped: the game is checked again by its files */
+            return cache_drop(t);
         memcpy(t->dlc_tids[k], f[19], l);
         t->dlc_tids[k][l] = 0;
         f[19] = comma ? comma + 1 : f[19] + l;
     }
+    if (f[19][0])
+        return cache_drop(t);
     t->ndlc_tids = (int)ntids;
     if (n) {
         title_dlc_t *d = title_cache_give_dlc(t, (int)n);
         if (!d)
-            return -1;
+            return cache_drop(t);
         char *s = f[21];
         for (int k = 0; k < (int)n; k++) {
             char *comma = strchr(s, ','), *c1, *c2;
             size_t l = comma ? (size_t)(comma - s) : strlen(s);
             char item[64];
             if (!l || l >= sizeof(item))
-                return 0;
+                return cache_drop(t);
             memcpy(item, s, l);
             item[l] = 0;
             c1 = strchr(item, ':');
             c2 = c1 ? strchr(c1 + 1, ':') : NULL;
             if (!c1 || !c2)
-                return 0;
+                return cache_drop(t);
             *c1 = *c2 = 0;
             size_t tl = strlen(item), cl = strlen(c1 + 1);
             if (tl > 9 || cl > 36)
-                return 0;
+                return cache_drop(t);
             memcpy(d[k].title_id, item, tl + 1);
             memcpy(d[k].content_id, c1 + 1, cl + 1);
-            d[k].install = atoi(c2 + 1) != 0;
+            if (strcmp(c2 + 1, "0") && strcmp(c2 + 1, "1"))
+                return cache_drop(t);
+            d[k].install = !strcmp(c2 + 1, "1");
             s = comma ? comma + 1 : s + l;
         }
+        if (s[0])
+            return cache_drop(t);
         t->ndlc = (int)n;
-    }
+    } else if (f[21][0])
+        return cache_drop(t);
     return 0;
 }
 

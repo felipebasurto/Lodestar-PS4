@@ -5,6 +5,7 @@
  * with its own cache, and rows written from outside make it flag them as corrupted. */
 #include "db.h"
 #include "dbsnap.h"
+#include "mem.h"
 
 #include <pthread.h>
 #include <stdio.h>
@@ -51,7 +52,7 @@ static int title_index_cmp(const void *a, const void *b) {
 static void index_titles(void) {
     g_index_valid = 0;
     if (g_ntitles > g_index_cap) {
-        const title_row_t **grown = realloc(g_index, sizeof(*grown) * (size_t)g_ntitles);
+        const title_row_t **grown = mem_realloc(g_index, sizeof(*grown) * (size_t)g_ntitles);
         if (!grown)
             return;
         g_index = grown;
@@ -88,7 +89,7 @@ static void refresh(void) {
                 continue;
             if (n == g_next_cap) {
                 int cap = g_next_cap ? g_next_cap * 2 : 256;
-                title_row_t *grown = realloc(g_next, sizeof(*grown) * (size_t)cap);
+                title_row_t *grown = mem_realloc(g_next, sizeof(*grown) * (size_t)cap);
                 if (!grown)
                     break;
                 g_next = grown;

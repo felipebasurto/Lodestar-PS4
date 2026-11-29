@@ -104,6 +104,20 @@ function tKeys(file) {
   { const e = parses(fs.readFileSync(W + 'lang.js', 'utf8'), 5); ok(!e, 'lang.js is ES5' + (e ? ': ' + e : '')); }
   const L = new JSDOM('<script>' + fs.readFileSync(W + 'lang.js', 'utf8') + '</script>', { runScripts: 'dangerously' }).window.LANGS;
   ok(!parses(fs.readFileSync(W + 'shelf.js', 'utf8'), 5), 'shared shelf controls are ES5');
+  {
+    const dom = new JSDOM('<header style="position:sticky"></header><div id="grid"><div><button data-g="CUSA00001">g</button></div></div><script>' + INLINE + '</script>',
+      { runScripts: 'dangerously', pretendToBeVisual: true });
+    const sw = dom.window, sd = sw.document;
+    Object.defineProperty(sw, 'innerHeight', { value: 700, configurable: true });
+    sd.querySelector('header').getBoundingClientRect = () => ({ top: 0, bottom: 100, left: 0, right: 800, width: 800, height: 100 });
+    const btn = sd.querySelector('[data-g]');
+    btn.getBoundingClientRect = () => ({ top: 50, bottom: 900, left: 0, right: 100, width: 100, height: 850 });
+    const moves = [];
+    sw.scrollBy = (x, y) => moves.push(y);
+    sw.bindShelfNavigation(sd.querySelector('#grid'), false, () => {}, () => {});
+    btn.dispatchEvent(new sw.KeyboardEvent('keyup', { keyCode: 9, bubbles: true }));
+    ok(moves.length === 1 && moves[0] === 200, 'a row clipped below the viewport scrolls down by its hidden bottom');
+  }
   ['index.html', 'legacy.html'].forEach((f) => {
     const { keys, built } = tKeys(f);
     const missing = keys.filter((k) => !L.es[k]);
@@ -157,8 +171,16 @@ function tKeys(file) {
     ok(c.querySelector('.badge').textContent === 'Drive not connected' && d.getElementById('g-facts').textContent.includes('On usb1, which is not connected'), 'a game of a drive that is away says so');
     ok(!d.getElementById('g-actions').querySelector('[data-a]'), 'an offline game has no maintenance actions');
     d.getElementById('gamedlg').close(); }
-  d.querySelector('.summary span[data-f="restart"]').click();
-  ok(d.querySelectorAll('.card').length === 1, 'the state chips filter the cards');
+  { const chip = d.querySelector('.summary span[data-f="restart"]');
+    chip.focus();
+    chip.dispatchEvent(new w.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+    ok(d.querySelectorAll('.card').length === 1 && d.activeElement && d.activeElement.getAttribute('data-f') === 'restart',
+      'the state chips filter the cards and keyboard focus survives the redraw');
+    const stateBefore = GAMES[0].state;
+    GAMES[0].state = 'removed';
+    w.load(); await tick();
+    ok(d.activeElement && d.activeElement.getAttribute('data-f') === 'restart', 'chip focus also survives a library refresh');
+    GAMES[0].state = stateBefore; }
   d.querySelector('.summary span[data-f=""]').click();
   ok(d.querySelectorAll('.card').length === 6, 'all games again');
   d.querySelector('[data-g="CUSA34284"]').click(); await tick();
@@ -194,7 +216,12 @@ function tKeys(file) {
   ok(reqs.length === 0 && d.getElementById('toast').textContent.includes('1 to 10'), 'group 0 refused');
   rs.value = '3'; w.__confirm = false; d.getElementById('s-restore').click(); await tick();
   ok(reqs.length === 0, 'move all cancelled at the warning sends nothing');
-  w.__confirm = true; d.getElementById('s-restore').click(); await tick();
+  w.__confirm = true;
+  { const realConfirm = w.confirm, warnings = [];
+    w.confirm = (text) => { warnings.push(text); return true; };
+    d.getElementById('s-restore').click(); await tick();
+    w.confirm = realConfirm;
+    ok(warnings[0] && warnings[0].includes('ALL 3 games'), 'move all warning counts only games whose files can move back'); }
   ok(reqs.length === 2 && reqs[0].url === '/api/config' && reqs[0].body === 'restore_batch=3', 'move all saves group 3 first');
   ok(reqs[1].url === '/api/restore' && reqs[1].method === 'POST' && reqs[1].body === undefined, 'then restores all (no body)');
   ok(!d.getElementById('setdlg').hasAttribute('open'), 'settings closed after starting');
@@ -202,7 +229,8 @@ function tKeys(file) {
   rs.value = '1';
   d.getElementById('s-pick').click(); await tick();
   const rows = d.querySelectorAll('#p-rows tr');
-  ok(d.getElementById('pickdlg').hasAttribute('open') && rows.length === 4, 'picker lists 4 games (internal left out)');
+  ok(d.getElementById('pickdlg').hasAttribute('open') && rows.length === 3 && !d.querySelector('#p-rows input[value="CUSA41712"]'),
+    'picker lists 3 games (internal, offline and in-place left out)');
   ok(rows[1].textContent.includes('Game, update and 35 add-ons'), 'row says game, update and add-ons are moved back');
   ok(d.querySelector('#pickdlg .note').textContent.includes('all its add-ons'), 'picker note about add-ons');
   ok(d.getElementById('p-go').disabled, 'nothing selected: button disabled');
@@ -210,7 +238,7 @@ function tKeys(file) {
   bx[0].checked = true; bx[2].checked = true; d.getElementById('p-rows').dispatchEvent(new w.Event('change', { bubbles: true }));
   ok(!d.getElementById('p-go').disabled && d.getElementById('p-info').textContent.includes('2 game(s) selected, removed from the library 1 at a time'), 'two selected, groups of 1 shown');
   reqs.length = 0; d.getElementById('p-go').click(); await tick();
-  ok(reqs[0].body === 'restore_batch=1' && reqs[1].url === '/api/restore' && reqs[1].body === 'title_ids=CUSA00791,CUSA41712', 'selected restore sends the two title ids');
+  ok(reqs[0].body === 'restore_batch=1' && reqs[1].url === '/api/restore' && reqs[1].body === 'title_ids=CUSA00791,CUSA34284', 'selected restore sends the two title ids');
   ok(!d.getElementById('pickdlg').hasAttribute('open'), 'picker closed after starting');
   d.getElementById('settingsbtn').click(); await tick();
   d.getElementById('s-pick').click(); await tick();
@@ -333,8 +361,32 @@ function tKeys(file) {
     ok(reloaded || q.nav.length > 0, 'another version: the page reloads');
   }
 
+  // a new PS4Mount loaded while the legacy page is open: it reloads itself too
+  {
+    let reloaded = false;
+    const q = page('legacy.html', {});
+    await tick();
+    try { Object.defineProperty(q.w.location, 'reload', { value: () => { reloaded = true; } }); } catch (e) { q.w.location.reload = () => { reloaded = true; }; }
+    q.w.load(); await tick();
+    ok(!reloaded, 'legacy same version: no reload');
+    const old = GAMES_VERSION; GAMES_VERSION = 'PS4Mount 9.9.9';
+    q.w.load(); await tick();
+    GAMES_VERSION = old;
+    ok(reloaded || q.nav.length > 0, 'legacy another version: the page reloads');
+  }
+
   // --- downloads from links
   ok(d.getElementById('linkbtn').hidden, 'no Import from URL button when this build has none');
+  {
+    const keepGames = GAMES.splice(0, GAMES.length);
+    LINKS = { configured: true, jobs: [], job: { busy: false }, result: '', ok: true };
+    const q = page('index.html', { dialog: true });
+    await tick(); await tick();
+    ok(q.d.getElementById('empty').hidden === false && q.d.getElementById('empty-links').hidden === false,
+      'empty library: Import from URL appears once link imports are discovered');
+    LINKS = { configured: false };
+    GAMES.push.apply(GAMES, keepGames);
+  }
   LINKS = { configured: true, jobs: [], job: { busy: false }, result: '', ok: true };
   p = page('index.html', { dialog: true }); ({ w, d, reqs } = p);
   await tick(); await tick();
@@ -636,6 +688,10 @@ function tKeys(file) {
 
   p = page('legacy.html', { suffix: '#app=1' }); ({ w, d, reqs } = p);
   await tick(); d.getElementById('nav-log').click(); await tick(); reqs.length = 0;
+  d.getElementById('legacy-manage').click();
+  key('Escape', 27);
+  ok(d.getElementById('v-log').className.includes('on') && d.getElementById('legacy-tools').hidden && !reqs.length,
+    'legacy PS4 back closes the open menu before leaving the log');
   key('Escape', 27);
   ok(d.getElementById('v-games').className.includes('on') && !reqs.length, 'legacy PS4 back returns from the log to the shelf');
   key('Escape', 27);
@@ -645,6 +701,7 @@ function tKeys(file) {
   p = page('legacy.html', {}); ({ w, d, reqs } = p);
   await tick();
   ok(d.querySelectorAll('.card').length === 6 && d.getElementById('ver').textContent === 'Lodestar test', 'legacy lists the games');
+  ok(d.querySelector('.card .name').textContent === 'Civ VII', 'legacy cards sorted by name');
   ok(d.querySelector('h1').textContent === 'Lodestar', 'legacy names Lodestar');
   ok(d.body.textContent.includes('Restart to play') && d.getElementById('restart-banner').textContent.includes('Restart the console once to play'), 'legacy shows the restart state');
   ok(!/=>|\blet\b|\bconst\b|`|fetch\(|showModal|<dialog/.test(fs.readFileSync(W + 'legacy.html', 'utf8').split('<script>')[1]), 'legacy script is ES5 without fetch or dialog');
@@ -659,23 +716,38 @@ function tKeys(file) {
   lg.value = '0'; reqs.length = 0; d.getElementById('s-save').click(); await tick();
   ok(reqs.length === 0 && d.body.textContent.includes('1 to 50'), 'legacy group size 0 refused');
   lg.value = '5';
-  lr.value = '2'; reqs.length = 0; d.getElementById('s-restore').click(); await tick();
+  lr.value = '2'; reqs.length = 0;
+  { const realConfirm = w.confirm, warnings = [];
+    w.confirm = (text) => { warnings.push(text); return true; };
+    d.getElementById('s-restore').click(); await tick();
+    w.confirm = realConfirm;
+    ok(warnings[0] && warnings[0].includes('ALL 3 games'), 'legacy move all warning counts only games whose files can move back'); }
   ok(reqs[0].body === 'restore_batch=2' && reqs[1].url === '/api/restore' && reqs[1].body === '', 'legacy move all: group 2 then restore all');
   d.getElementById('nav-settings').click(); await tick();
   d.getElementById('s-rsize').value = '1';
   d.getElementById('s-pick').click(); await tick();
-  ok(d.getElementById('v-pick').className.includes('on') && d.querySelectorAll('#p-rows tr').length === 4, 'legacy picker page with 4 games');
+  ok(d.getElementById('v-pick').className.includes('on') && d.querySelectorAll('#p-rows tr').length === 3 && !d.querySelector('#p-rows input[value="CUSA41712"]'),
+    'legacy picker page with 3 games (in-place left out too)');
   const lb = d.querySelectorAll('#p-rows input'); lb[1].click();
   lb[2].click();
   ok(d.getElementById('p-info').textContent.includes('2 game(s) selected, removed from the library 1 at a time'), 'legacy picker counts and groups');
   reqs.length = 0; d.getElementById('p-go').click(); await tick();
-  ok(reqs[1].body === 'title_ids=CUSA28732,CUSA41712', 'legacy selected restore sends title ids');
+  ok(reqs[1].body === 'title_ids=CUSA28732,CUSA34284', 'legacy selected restore sends title ids');
   d.getElementById('nav-log').click(); await tick();
   ok(d.getElementById('v-log').className.includes('on') && d.getElementById('log').textContent === 'a\nb', 'legacy log page');
   d.getElementById('l-back').click();
   d.querySelector('[data-g="CUSA00791"]').click();
   ok(d.getElementById('v-game').className.includes('on') && d.getElementById('g-name').textContent === 'N++',
     'legacy a cover opens the game page');
+  ok(d.querySelector('#g-actions [data-a="restore"][data-t="CUSA00791"]') !== null &&
+    d.getElementById('g-actions').textContent.includes('Nothing is deleted'), 'legacy game page offers restoring original files');
+  w.showGame('CUSA00190');
+  ok(d.querySelector('#g-actions [data-a="restore"]') === null, 'legacy not for a game installed on the console');
+  w.showGame('CUSA41712');
+  ok(d.querySelector('#g-actions [data-a="restore"]') === null, 'legacy not for a game used where it is');
+  w.showGame('CUSA00069');
+  ok(d.querySelector('#g-actions [data-a="restore"]') === null, 'legacy not for a game whose drive is away');
+  w.showGame('CUSA00791');
   reqs.length = 0; d.querySelector('#g-actions [data-a="unmount"][data-t="CUSA00791"]').click(); await tick();
   ok(reqs[0].url === '/api/unmount?title_id=CUSA00791' && reqs[0].method === 'POST', 'legacy game action posts');
   ok(d.getElementById('restart-banner').style.display === 'block' && d.getElementById('restart-banner').textContent.includes('Moving Out 2'),

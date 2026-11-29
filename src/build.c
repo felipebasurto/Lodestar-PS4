@@ -7,7 +7,6 @@
 
 #include <stdarg.h>
 #include <stdio.h>
-#include <stdlib.h>
 #include <string.h>
 
 #include "crypto.h"
@@ -63,8 +62,15 @@ static uint32_t le32(const uint8_t *p) { return (uint32_t)p[0] | (uint32_t)p[1] 
 static uint64_t le64(const uint8_t *p) { return (uint64_t)le32(p) | (uint64_t)le32(p + 4) << 32; }
 
 static void json_escape(buf_t *b, const char *s) {
+    static const char hex[] = "0123456789abcdef";
     for (; *s; s++) {
-        if (*s == '/' || *s == '"' || *s == '\\')
+        unsigned char c = (unsigned char)*s;
+        if (c < 0x20) {
+            char u[6] = {'\\', 'u', '0', '0', hex[c >> 4], hex[c & 15]};
+            buf_put(b, u, sizeof(u));
+            continue;
+        }
+        if (c == '/' || c == '"' || c == '\\')
             buf_put(b, "\\", 1);
         buf_put(b, s, 1);
     }
@@ -79,6 +85,8 @@ void build_app_json(buf_t *out, const pkg_t *pkg, const char *url) {
     json_escape(out, url);
     buf_printf(out, "\"}]}");
 }
+
+static uint64_t ceil_blk(uint64_t x) { return x / BLK + !!(x % BLK); }
 
 static void put_bitmap(buf_t *out, uint64_t nbits) {
     uint64_t nbytes = (nbits + 7) / 8;
@@ -105,7 +113,7 @@ static void put_sha_trailer(buf_t *out) {
 }
 
 void build_app_pbm(buf_t *out, const pkg_t *pkg, const char *app_ver, int type) {
-    uint64_t nblk = (pkg->pkg_size + BLK - 1) / BLK;
+    uint64_t nblk = ceil_blk(pkg->pkg_size);
     uint8_t hdr[0x100] = {0};
     memcpy(hdr, "pdbm", 4);
     memcpy(hdr + 4, pkg->title_id, 9);
@@ -166,9 +174,15 @@ static uint64_t playgo_inner_size(const uint8_t *pg, size_t len) {
     uint32_t io, isz;
     if (playgo_table(pg, len, 7, &io, &isz))
         return 0;
+    if (isz < 16)
+        return 0;
     uint64_t total = 0;
-    for (uint32_t i = 0; i + 16 <= isz; i += 16)
-        total += le64(pg + io + i + 8);
+    for (uint32_t i = 0; i <= isz - 16; i += 16) {
+        uint64_t v = le64(pg + io + i + 8);
+        if (v > UINT64_MAX - total)
+            return 0;
+        total += v;
+    }
     return total;
 }
 
@@ -188,10 +202,10 @@ int build_pfs_pbm(buf_t *out, const pkg_t *pkg, const uint8_t *pg, size_t len, c
         uint64_t inner = i ? playgo_inner_size(patch->playgo, patch->playgo_len) : playgo_inner_size(pg, len);
         if (!inner)
             return -1;
-        bits[i * 2] = (pk[i]->pfs_size + BLK - 1) / BLK;
-        bits[i * 2 + 1] = (inner + BLK - 1) / BLK;
+        bits[i * 2] = ceil_blk(pk[i]->pfs_size);
+        bits[i * 2 + 1] = ceil_blk(inner);
         uint8_t *h = hdr + 0x22 + i * 0x20;
-        put_le64(h, (pk[i]->pkg_size + BLK - 1) / BLK);
+        put_le64(h, ceil_blk(pk[i]->pkg_size));
         put_le64(h + 8, pk[i]->pfs_offset / BLK);
         put_le64(h + 16, bits[i * 2]);
         put_le64(h + 24, bits[i * 2 + 1]);
@@ -227,8 +241,17 @@ static void pdb_record(buf_t *b, uint32_t key, const void *data, uint32_t len) {
     buf_put(b, data, len);
 }
 
+static int hex_digit(char c) {
+    return c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : c >= 'A' && c <= 'F' ? c - 'A' + 10 : -1;
+}
+
 static void ver_int(uint8_t out[4], const char *ver) {
-    unsigned major = (unsigned)strtoul(ver, NULL, 16), minor = (unsigned)strtoul(ver + 3, NULL, 16);
+    unsigned major = 0, minor = 0;
+    if (strlen(ver) >= 5 && ver[2] == '.' && hex_digit(ver[0]) >= 0 && hex_digit(ver[1]) >= 0 && hex_digit(ver[3]) >= 0 &&
+        hex_digit(ver[4]) >= 0) {
+        major = (unsigned)(hex_digit(ver[0]) * 16 + hex_digit(ver[1]));
+        minor = (unsigned)(hex_digit(ver[3]) * 16 + hex_digit(ver[4]));
+    }
     put_le32(out, major << 8 | minor);
 }
 
@@ -263,11 +286,11 @@ static void pdb_from_template(buf_t *out, const uint8_t *t, size_t tlen, const p
 
 static int chunk_lists(const uint8_t *pg, size_t len, uint8_t **loci, uint8_t **list, uint16_t *chunks) {
     *chunks = playgo_chunk_count(pg, len);
-    *loci = malloc(*chunks);
-    *list = malloc((size_t)*chunks * 4u);
+    *loci = mem_alloc(*chunks);
+    *list = mem_alloc((size_t)*chunks * 4u);
     if (!*loci || !*list) {
-        free(*loci);
-        free(*list);
+        mem_free(*loci);
+        mem_free(*list);
         *loci = *list = NULL;
         return -1;
     }
@@ -298,8 +321,8 @@ int build_pdb(buf_t *out, const pkg_t *pkg, const char *ver, const char *url, co
         {0xf4246, size, 8}, {0xf4247, size, 8}, {0xf4248, size, 8}, {0xf4249, size, 8},
     };
     pdb_from_template(out, k_pdb_template, sizeof(k_pdb_template), ov, (int)(sizeof(ov) / sizeof(ov[0])));
-    free(loci);
-    free(list);
+    mem_free(loci);
+    mem_free(list);
     return 0;
 }
 
@@ -322,8 +345,8 @@ int build_patch_pdb(buf_t *out, const patch_ref_t *patch) {
         {0xf431b, base_ref, (uint32_t)strlen(base_ref)},
     };
     pdb_from_template(out, k_pdb_patch_template, sizeof(k_pdb_patch_template), ov, (int)(sizeof(ov) / sizeof(ov[0])));
-    free(loci);
-    free(list);
+    mem_free(loci);
+    mem_free(list);
     return 0;
 }
 

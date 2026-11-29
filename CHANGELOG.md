@@ -2,6 +2,50 @@
 
 Lodestar (PS4Mount PS4 before 2.0.0) began as a PS4-only port of [PS4Mount](https://github.com/gasb07/ps4mount) by gasb07 (PS5); its versions start again at 0.1.0. The history of the original is in its project and in this repository's git history.
 
+## 3.1.0-rc.6
+
+**Test release.** Native PS4 panel polish (stop payload, in-app log viewer, re-adding returned games, clearer notifications and a radial L2 wheel), immediate USB hot-plug scans, license-only DLC installation, and a deep safety hardening pass over PKG parsing, caches, downloads, uploads, HTTP framing, recovery evidence and filesystem boundaries. Host, sanitizer, SDK, browser, fuzz and panel-renderer verification pass; install it only if you are comfortable testing release candidates.
+
+1. Load `lodestar-ps4.bin` with GoldHEN (use the `.elf` if your loader takes ELF).
+2. Install `lodestar-panel.pkg` with GoldHEN's Package Installer.
+3. Open **Lodestar** on the PS4, or the address in the startup notification on a network you trust. [User guide](https://github.com/felipebasurto/Lodestar-PS4/blob/v3.1.0-rc.6/docs/guide.md).
+
+**Native PS4 panel.** The L2 wheel is now a radial menu whose sectors start at the center. Settings can stop and reload the payload without rebooting, Triangle opens a scrollable log viewer, Square offers re-adding returned games when appropriate, restore copy says plainly that games leave the PS4 and their `.pkg` files return to USB without being deleted, and recent daemon notices appear inside the app.
+
+**USB and scans.** Routine scans remain at 10 seconds even while a game is open, the Lodestar app itself no longer counts as a running game, and connecting a USB drive queues an immediate scan so games mount right away.
+
+**License-only DLC.** Pure license-only `0x1c` add-ons are installed through BGFT even in external mode when they fit the small-install limit, because games discover them through the system add-on database; large `0x1b` data packs still stay external by default.
+
+**Notification clarity.** Startup, double-launch, registration groups, completion, DLC installation, USB reconnection and restore notifications now say what happened and what to do in shorter English and Spanish text. Group progress can appear as a console popup while no game is open.
+
+**Safety hardening.** Malformed SFO/catalog/title-cache data now fails closed, origin/restored evidence is durable and torn lines are ignored, install-space arithmetic saturates, unknown mount-table reads are never treated as empty, and user deletion windows cannot remount a title whose uninstall is still pending.
+
+**Network and file hardening.** Web writes fail closed for unknown or non-IPv4 peers, relay authentication cannot be smuggled through request bodies, outbound HTTP framing and Unicode JSON decoding are strict, upload/download/output files are never written through symlink or hardlink traps, huge server-supplied sizes cannot wrap into small space requirements, encrypted RAR5 size overflow is rejected, and strong ETags are required before resuming partial downloads.
+
+**Web panel and extension.** Filter focus survives refreshes, empty libraries can import links once configured, restore eligibility and legacy ordering are consistent, version changes reload both panels, Back closes dialogs before leaving, scrolling reveals rows clipped below the viewport, and the extension serializes multi-part RAR handling without cancelling browser downloads when basket persistence fails.
+
+**Español**
+
+**Versión de prueba.** Mejora la app nativa de PS4 (detener payload, visor de registro, re-incorporar juegos devueltos, avisos más claros y ruleta radial de L2), escanea al instante al conectar un USB, instala DLC solo-licencia y endurece la seguridad de paquetes, cachés, descargas, subidas, HTTP, evidencias de restauración y archivos. Pasan las pruebas de host, sanitizers, SDK, navegador, fuzzing y renderizado del panel; instálala solo si te va bien probar candidatas.
+
+1. Carga `lodestar-ps4.bin` con GoldHEN (usa el `.elf` si tu cargador trabaja con ELF).
+2. Instala `lodestar-panel.pkg` con el instalador de paquetes de GoldHEN.
+3. Abre **Lodestar** en la PS4, o la dirección del aviso de arranque desde una red de confianza. [Guía de uso](https://github.com/felipebasurto/Lodestar-PS4/blob/v3.1.0-rc.6/docs/guia.md).
+
+**App nativa de PS4.** La ruleta de L2 ahora es radial y sus sectores salen del centro. Ajustes puede detener y recargar el payload sin reiniciar, Triángulo abre un visor del registro, Cuadrado permite re-incorporar juegos devueltos cuando corresponde, la copia de restaurar explica claramente que el juego sale de la PS4 y sus `.pkg` vuelven al USB sin borrarse, y los avisos recientes del daemon aparecen dentro de la app.
+
+**USB y escaneos.** Los escaneos siguen siendo de 10 segundos incluso con un juego abierto, la propia app de Lodestar ya no cuenta como juego en ejecución y conectar un USB encola un escaneo inmediato para montar los juegos al momento.
+
+**DLC solo-licencia.** Los DLC `0x1c` solo-licencia se instalan por BGFT incluso en modo externo cuando caben en el límite pequeño, porque los juegos los descubren por la base de add-ons del sistema; los paquetes de datos `0x1b` grandes siguen externos por defecto.
+
+**Avisos más claros.** Arranque, doble lanzamiento, grupos de registro, finalización, instalación de DLC, reconexión USB y restauración dicen ahora qué pasó y qué hacer con textos más cortos en inglés y español. El progreso por grupos puede salir como popup mientras no haya un juego abierto.
+
+**Endurecimiento de seguridad.** SFO/catálogo/caché malformados fallan cerrados, la evidencia de origen/devueltos es durable y las líneas rotas se ignoran, el espacio de instalación satura sin overflow, una tabla de montajes ilegible nunca cuenta como vacía y la ventana de borrado no remonta un título cuyo desinstalado sigue pendiente.
+
+**Endurecimiento de red y archivos.** Las escrituras web se rechazan si el peer es desconocido o no IPv4, la autenticación del relay no puede colarse por el cuerpo, HTTP y JSON Unicode son estrictos, las subidas/descargas/salidas nunca escriben a través de symlinks o hardlinks, los tamaños enormes de un servidor no pueden envolver la cuenta de espacio, se rechazan overflows en RAR5 cifrado y reanudar descargas exige un ETag fuerte.
+
+**Panel web y extensión.** El foco de filtros sobrevive a las recargas, una biblioteca vacía puede importar enlaces cuando están configurados, la elegibilidad de restauración y el orden legacy son coherentes, los cambios de versión recargan ambos paneles, Atrás cierra diálogos antes de salir, el scroll muestra filas cortadas por abajo y la extensión serializa RAR multipartes sin cancelar descargas del navegador si falla la cesta.
+
 ## 3.1.0-rc.5
 
 **Test release.** Fixes the PS4 hardware regressions found during the `3.1.0-rc.4` test on firmware 14.00 (`panel-app` clock freeze, loopback TCP connection, missing live registration progress) plus license-only `0x1c` DLC sizing and a one-step PS4Mount transition prompt.

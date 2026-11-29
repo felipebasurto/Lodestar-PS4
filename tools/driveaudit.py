@@ -86,8 +86,8 @@ CHECKS = {
                       "A macOS bookkeeping folder (.Spotlight-V100, .fseventsd) or .DS_Store "
                       "file: small clutter the console ignores."),
     "unreadable": ("WARN",
-                   "The file could not be opened or measured. exFAT corruption or a permission "
-                   "problem; check the drive."),
+                   "The file or folder could not be opened or measured. exFAT corruption or a "
+                   "permission problem; check the drive."),
 }
 
 SEVERITY_ORDER = {"ERROR": 0, "WARN": 1, "INFO": 2}
@@ -172,7 +172,7 @@ def parse_pkg_header(head, size):
         if pfs_off == 0 and pfs_size == 0:
             body_off = int.from_bytes(head[0x20:0x28], "big")
             body_size = int.from_bytes(head[0x28:0x30], "big")
-            if body_off >= 0x2000 and body_size > 0:
+            if body_off >= 0x2000 and body_size > 0 and body_size <= (1 << 64) - 1 - body_off:
                 declared = body_off + body_size
     info["declared"] = declared
     if declared == 0:
@@ -193,7 +193,13 @@ def audit(root):
     findings = []
     stats = {"files": 0, "pkgs": 0, "dirs": 0, "bytes": 0}
     by_content_id, by_title_id = {}, {}
-    for dirpath, dirnames, filenames in os.walk(root):
+
+    def walk_error(err):
+        bad = getattr(err, "filename", None) or root
+        rel = os.path.normpath(os.path.relpath(bad, root))
+        findings.append(finding("unreadable", rel, f"cannot read the folder: {getattr(err, 'strerror', None) or err}"))
+
+    for dirpath, dirnames, filenames in os.walk(root, onerror=walk_error):
         dirnames.sort()
         rel_dir = os.path.relpath(dirpath, root)
         for d in dirnames:

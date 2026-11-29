@@ -9,6 +9,15 @@
 
 #include "pkg.h"
 
+
+/* Interprets a two-step getfsstat count read for destructive decisions. -1 means the
+ * layer count is unknown; it is never zero, so callers comparing == 0 fail closed. */
+static inline int mount_layer_count_result(int table_len, int alloc_ok, int table_read, int count) {
+    if (table_len <= 0 || !alloc_ok || table_read < 0)
+        return -1;
+    return count;
+}
+
 typedef enum {
     MOUNT_OWNER_FOREIGN = 0,
     MOUNT_OWNER_EXACT,

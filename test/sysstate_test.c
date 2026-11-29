@@ -4,6 +4,7 @@
  * specs/ps4-native.md P4N-33). */
 #include "dbsnap.h"
 #include "durable.h"
+#include "mountplan.h"
 
 #include <dirent.h>
 #include <errno.h>
@@ -121,9 +122,20 @@ static void test_sys2_durable_replace(void) {
     rmdir(dir);
 }
 
+static void test_mount_layer_count_failclosed(void) {
+    /* A failed/unknown mount-table read is not zero layers: destructive callers compare == 0. */
+    CHECK(mount_layer_count_result(0, 1, 0, 0) == -1, "empty initial table length is unknown");
+    CHECK(mount_layer_count_result(-1, 1, 0, 0) == -1, "initial getfsstat error is unknown");
+    CHECK(mount_layer_count_result(10, 0, 0, 0) == -1, "allocation failure is unknown");
+    CHECK(mount_layer_count_result(10, 1, -1, 0) == -1, "second getfsstat error is unknown");
+    CHECK(mount_layer_count_result(10, 1, 10, 0) == 0, "successful empty count remains zero");
+    CHECK(mount_layer_count_result(10, 1, 10, 2) == 2, "successful count is preserved");
+}
+
 int main(void) {
     test_sys1_snapshot_policy();
     test_sys2_durable_replace();
+    test_mount_layer_count_failclosed();
     printf("sysstate_test: %d passed, %d failed\n", g_pass, g_fail);
     return g_fail != 0;
 }

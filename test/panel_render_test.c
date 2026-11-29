@@ -337,6 +337,13 @@ static void verify_double_buffer_exactness(test_fixture *f) {
     v.in_sidebar = 1;
     v.category = 1;
     STEP("settings_cat1");
+    v.category = 2;
+    STEP("settings_cat2_sidebar");
+    v.in_sidebar = 0;
+    v.setting_row = 4; /* Stop payload row under Console */
+    STEP("settings_cat2_stop_row");
+    v.setting_row = 3;
+    STEP("settings_cat2_save_row");
     v.spanish = 1;
     STEP("settings_spanish");
     v.spanish = 0;
@@ -398,6 +405,22 @@ static void verify_double_buffer_exactness(test_fixture *f) {
     v.activity = NULL;
     v.coexist = NULL;
     STEP("coexist_cleared");
+
+    /* 10c. In-app log viewer (PANEL-15). */
+    v.page = LOGVIEW;
+    v.loading_log = 1;
+    STEP("logview_loading");
+    v.loading_log = 0;
+    v.log_ready = 1;
+    v.log_text = "2026-11-29 20:20:01 [main] start\n2026-11-29 20:20:02 [notify] usb0 ready\n2026-11-29 20:20:03 [scan] ERROR test\n";
+    v.log_lines = 3;
+    v.log_scroll = 0;
+    v.log_gen++;
+    STEP("logview_ready");
+    v.log_scroll = 1;
+    STEP("logview_scroll");
+    v.page = LIBRARY;
+    STEP("logview_back");
 
     /* 11. 60 frames of deterministic random transitions across all states */
     uint32_t rng = 0x12345678u;
@@ -737,6 +760,36 @@ static void print_and_assert_benchmarks(const test_fixture *f) {
     assert(sec.opt_fb_bytes_written < sec.base_fb_bytes_written);
 }
 
+/* decode_art_ex accent must be the alpha-premultiplied channel average of the decoded art:
+ * recompute it from the returned pixels and compare exactly. */
+static void test_art_accent_matches_pixel_average(void) {
+    FILE *fp = fopen("panel-app/Brand.png", "rb");
+    assert(fp);
+    fseek(fp, 0, SEEK_END);
+    long sz = ftell(fp);
+    assert(sz > 100);
+    fseek(fp, 0, SEEK_SET);
+    char *buf = malloc((size_t)sz);
+    assert(buf && fread(buf, 1, (size_t)sz, fp) == (size_t)sz);
+    fclose(fp);
+    uint32_t accent = 0;
+    uint32_t *px = decode_art_ex(buf, (size_t)sz, &accent, NULL, NULL);
+    free(buf);
+    assert(px);
+    unsigned rs = 0, gs = 0, bs = 0;
+    for (int i = 0; i < ART_SIZE * ART_SIZE; i++) {
+        unsigned a = px[i] >> 24;
+        rs += ((px[i] >> 16) & 0xffu) * a / 255;
+        gs += ((px[i] >> 8) & 0xffu) * a / 255;
+        bs += (px[i] & 0xffu) * a / 255;
+    }
+    unsigned n = ART_SIZE * ART_SIZE;
+    assert(((accent >> 16) & 0xffu) == rs / n);
+    assert(((accent >> 8) & 0xffu) == gs / n);
+    assert((accent & 0xffu) == bs / n);
+    free(px);
+}
+
 int main(int argc, char **argv) {
 #ifdef PANEL_MOCK_FONT
     (void)argc;
@@ -747,6 +800,7 @@ int main(int argc, char **argv) {
 #endif
     test_fixture f;
     fixture_init(&f);
+    test_art_accent_matches_pixel_average();
     verify_double_buffer_exactness(&f);
     print_and_assert_benchmarks(&f);
     fixture_destroy(&f);

@@ -13,6 +13,7 @@
 
 #include "bootplan.h"
 #include "fw.h"
+#include "install.h"
 #include "scanreq.h"
 #include "stage.h"
 
@@ -137,6 +138,22 @@ static void test_foreground_user_and_panel_lifecycle(void) {
     CHECK(boot_fg_user_valid(0, 0xFE) == 0, "SCE_USER_SERVICE_USER_ID_EVERYONE");
     CHECK(boot_fg_user_valid(0, 0xFF) == 0, "SCE_USER_SERVICE_USER_ID_SYSTEM");
     CHECK(boot_fg_user_valid((int)0x80960007u, 0x1b41e6e4) == 0, "a service error code with a stale user");
+
+    /* P4N-28: /user/home/<hex> profile fallback for BGFT installs only after EPERM init failure. */
+    CHECK(boot_bgft_home_fallback_ok((int)0x80020001u) == 1, "EPERM init failure permits profile fallback");
+    CHECK(boot_bgft_home_fallback_ok(0) == 0, "successful init never uses profile fallback");
+    CHECK(boot_bgft_home_fallback_ok((int)0x80960003u) == 0, "already initialized never uses profile fallback");
+    CHECK(boot_bgft_home_fallback_ok((int)0x80960007u) == 0, "other service errors never use profile fallback");
+    uint32_t hu = 0;
+    CHECK(boot_home_profile_id("1b431164", &hu) == 1 && hu == 0x1b431164u, "valid 8-hex PS4 profile id");
+    CHECK(boot_home_profile_id("1B431169", &hu) == 1 && hu == 0x1b431169u, "uppercase hex PS4 profile id");
+    CHECK(boot_home_profile_id("00000000", &hu) == 0, "rejects zero profile id");
+    CHECK(boot_home_profile_id("000000ff", &hu) == 0, "rejects pseudo user 0xFF");
+    CHECK(boot_home_profile_id("000000fe", &hu) == 0, "rejects pseudo user 0xFE");
+    CHECK(boot_home_profile_id("ffffffff", &hu) == 0, "rejects > 0x7FFFFFFF invalid id");
+    CHECK(boot_home_profile_id("1b431164x", &hu) == 0, "rejects trailing junk");
+    CHECK(boot_home_profile_id("nothex", &hu) == 0, "rejects non-hex folder name");
+    CHECK(boot_home_profile_id("", &hu) == 0, "rejects empty string");
 
     /* Panel app lifecycle states: missing vs installed, delay, upload/install waiting, open game */
     boot_panel_step_t p = boot_panel_app_plan(0, 0, 1, 0, 0, 0, 0, 5, 20, 0, 0);
@@ -324,6 +341,17 @@ static void test_rc3_timeline(void) {
     CHECK(s.scans_run == 1 && s.registered_games == 20, "after the save and without the marker the scan runs");
 }
 
+
+static void test_install_space_reservation(void) {
+    uint64_t margin = 2ull << 30;
+    CHECK(install_space_ok(100, margin + 1000, margin, 900), "exactly fitting queued bytes fit");
+    CHECK(!install_space_ok(101, margin + 1000, margin, 900), "one byte over free+reservations refuses");
+    CHECK(!install_space_ok(100, margin, margin, 0), "no bytes beyond the safety margin");
+    uint64_t r = install_reserve_add(900, 100);
+    CHECK(r == 1000, "reservation adds queued bytes");
+    CHECK(install_reserve_add(UINT64_MAX - 1, 100) == UINT64_MAX, "reservation add saturates");
+}
+
 int main(int argc, char **argv) {
     int report = argc > 1 && !strcmp(argv[1], "--report");
     printf("firmware sweep 0.00 to 99.99\n");
@@ -366,6 +394,7 @@ int main(int argc, char **argv) {
     test_scan_gate_and_staging();
     test_scan_repetitions();
     test_rc3_timeline();
+    test_install_space_reservation();
 
     FILE *f = report ? stdout : NULL;
     if (f)

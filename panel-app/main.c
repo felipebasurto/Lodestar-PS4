@@ -89,6 +89,8 @@ static panel_result ps4_perform(void *ctx, const panel_request *req, const int *
         r.err_no = res.err_no;
         int st_rc = api_status(&res, &r.activity, &r.coexist, &r.db_corrupt,
                                r.db_corrupt_reason, sizeof(r.db_corrupt_reason));
+        if (st_rc == 0)
+            api_latest_notice(&res, &r.notice_ts, r.notice_text, sizeof(r.notice_text));
         r.ok = st_rc == 0 ? (r.activity.busy ? 1 : 0) : -1;
         break;
     }
@@ -129,6 +131,7 @@ static panel_result ps4_perform(void *ctx, const panel_request *req, const int *
     case TASK_SAVE:
     case TASK_SCAN:
     case TASK_CHANGE:
+    case TASK_STOP:
         res = api_request_ex(req->path, req->form, 65536, 12000, stop);
         r.http_status = res.status;
         r.err_stage = res.err_stage;
@@ -144,6 +147,43 @@ static panel_result ps4_perform(void *ctx, const panel_request *req, const int *
             r.ok = 1;
         } else {
             applog_write(&sys->log, "error", "sceNetCtlGetInfo rc=0x%x", (unsigned)rc);
+        }
+        break;
+    }
+    case TASK_LOG: {
+        r.log_text = calloc(1, LOG_TEXT_LIMIT);
+        if (!r.log_text)
+            break;
+        res = api_request_ex("/api/log", NULL, 65536, 3000, stop);
+        r.http_status = res.status;
+        r.err_stage = res.err_stage;
+        r.err_no = res.err_no;
+        if (!api_log(&res, r.log_text, LOG_TEXT_LIMIT)) {
+            r.ok = 1;
+        } else {
+            /* Offline fallback: read tail of local log files directly if readable (PANEL-15). */
+            const char *paths[2] = {"/data/lodestar/log.txt", PANEL_APP_LOG_PATH};
+            for (int i = 0; i < 2 && !r.ok; i++) {
+                FILE *f = fopen(paths[i], "rb");
+                if (!f)
+                    continue;
+                if (fseek(f, 0, SEEK_END) == 0) {
+                    long sz = ftell(f);
+                    long want = LOG_TEXT_LIMIT - 1;
+                    long start = sz > want ? sz - want : 0;
+                    if (fseek(f, start, SEEK_SET) == 0) {
+                        size_t got = fread(r.log_text, 1, (size_t)want, f);
+                        r.log_text[got] = 0;
+                        if (got > 0)
+                            r.ok = 1;
+                    }
+                }
+                fclose(f);
+            }
+        }
+        if (!r.ok) {
+            free(r.log_text);
+            r.log_text = NULL;
         }
         break;
     }

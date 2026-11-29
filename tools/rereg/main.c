@@ -12,7 +12,8 @@
  *
  * Guards, both fail-closed: it refuses to run while a mount daemon holds the shared
  * lock port 9032 (registration must not race a daemon's own scan), or while the
- * system keeps the app.db-corrupt marker. The per-title result is in /data/rereg.log. */
+ * system keeps any app/appinfo/addcont database-corrupt marker. The per-title result
+ * is in /data/rereg.log. */
 #include <stdio.h>
 #include <string.h>
 #include <dirent.h>
@@ -60,33 +61,45 @@ static int file_exists(const char *path) {
     return stat(path, &st) == 0;
 }
 
-/* 0 when no mount daemon holds the registration lock. */
-static int daemon_running(void) {
+/* The shared lock itself, held for the whole run. Probing and closing it would leave a
+ * race in which a mount daemon could start after the probe and register concurrently. */
+static int daemon_lock(void) {
     int s = socket(AF_INET, SOCK_STREAM, 0);
     if (s < 0)
-        return 1; /* cannot tell: fail closed */
+        return -1; /* cannot tell: fail closed */
     struct sockaddr_in a = {0};
     a.sin_family = AF_INET;
     a.sin_port = htons(LOCK_PORT);
     a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-    int in_use = bind(s, (struct sockaddr *)&a, sizeof(a)) != 0;
-    close(s);
-    return in_use;
+    if (bind(s, (struct sockaddr *)&a, sizeof(a)) != 0) {
+        close(s);
+        return -1;
+    }
+    return s;
 }
 
 int main(void) {
     logfd = open("/data/rereg.log", O_WRONLY | O_CREAT | O_TRUNC, 0644);
     lg("rereg: start");
 
-    if (daemon_running()) {
+    int lock = daemon_lock();
+    if (lock < 0) {
         lg("rereg: a mount daemon holds the lock port, aborting");
         notify("rereg: hay un gestor de montaje en marcha. Deténlo antes");
         return 0;
     }
-    if (file_exists("/system_data/priv/mms/app.db-corrupt")) {
-        lg("rereg: app.db-corrupt marker present, aborting");
-        notify("rereg: la base está marcada como dañada; no se hace nada");
-        return 0;
+    static const char *const corrupt_markers[] = {
+        "/system_data/priv/mms/app.db-corrupt",
+        "/system_data/priv/mms/appinfo.db-corrupt",
+        "/system_data/priv/mms/addcont.db-corrupt",
+    };
+    for (int i = 0; i < 3; i++) {
+        if (file_exists(corrupt_markers[i])) {
+            lg("rereg: system database corrupt marker present, aborting");
+            notify("rereg: la base está marcada como dañada; no se hace nada");
+            close(lock);
+            return 0;
+        }
     }
 
     sceUserServiceInitialize(0);
@@ -105,6 +118,7 @@ int main(void) {
     if (!title_dir) {
         lg("rereg: sceAppInstUtilAppInstallTitleDir not found, aborting");
         notify("rereg: no se encontró el registro del sistema");
+        close(lock);
         return 0;
     }
     lg("rereg: sceAppInstUtilAppInstallTitleDir resolved");
@@ -112,6 +126,7 @@ int main(void) {
     DIR *d = opendir("/user/app");
     if (!d) {
         lg("rereg: cannot open /user/app");
+        close(lock);
         return 0;
     }
 
@@ -154,6 +169,7 @@ int main(void) {
         notify("rereg: terminado con errores, mira /data/rereg.log");
     else
         notify("rereg: re-registro terminado. Comprueba el menú de inicio");
+    close(lock);
     if (logfd >= 0)
         close(logfd);
     return 0;

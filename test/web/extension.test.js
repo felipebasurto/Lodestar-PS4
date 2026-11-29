@@ -43,3 +43,72 @@ ok(man.manifest_version === 3 && man.background.scripts.join() === 'common.js,re
   /importScripts\('common\.js', 'relay\.js'\)/.test(fs.readFileSync(E + 'background.js', 'utf8')),
   'Chrome (service worker) and Firefox (scripts) load the same files in the same order');
 ok(man.optional_host_permissions.length === 2 && !man.host_permissions, 'no site is reached without asking (only optional host permissions)');
+
+// --- a refused or unreachable console must not cost the user the browser download
+function backgroundCase(send, failSave) {
+  const store = { host: 'ps4', dest: 'usb0', on: true, relay: false, basket: [] };
+  const calls = { cancel: 0, erase: 0, notify: [] };
+  const chrome = {
+    i18n: { getMessage: (key) => key },
+    storage: { local: {
+      get: (defaults) => Promise.resolve(Object.assign({}, defaults, store)),
+      set: (obj) => {
+        if (failSave) return Promise.reject(new Error('storage full'));
+        Object.assign(store, obj); return Promise.resolve();
+      }
+    } },
+    downloads: {
+      cancel: () => { calls.cancel++; return Promise.resolve(); },
+      erase: () => { calls.erase++; return Promise.resolve(); },
+      onDeterminingFilename: { addListener: () => {} },
+      onCreated: { addListener: () => {} },
+      onChanged: { addListener: () => {} }
+    },
+    notifications: { create: (x) => { calls.notify.push(x.message); } },
+    action: { setBadgeText: () => {}, setBadgeBackgroundColor: () => {} },
+    alarms: { create: () => {}, onAlarm: { addListener: () => {} } },
+    runtime: { id: 'lodestar-test', onMessage: { addListener: () => {} } },
+    declarativeNetRequest: { updateSessionRules: () => Promise.resolve() }
+  };
+  const c = {
+    chrome, URL, console,
+    fetch: (url) => {
+      if (String(url).indexOf('/api/links/add') >= 0) {
+        if (send === 'down') return Promise.reject(new Error('no route'));
+        return Promise.resolve({ ok: true, json: () => Promise.resolve(send === 'ok' ? { ok: true, message: 'taken' } : { ok: false, message: 'no room' }) });
+      }
+      return Promise.resolve({ ok: true, json: () => Promise.resolve({}) });
+    }
+  };
+  vm.createContext(c);
+  vm.runInContext(fs.readFileSync(E + 'common.js', 'utf8'), c);
+  vm.runInContext(fs.readFileSync(E + 'relay.js', 'utf8'), c);
+  vm.runInContext(fs.readFileSync(E + 'background.js', 'utf8'), c);
+  return { c, calls, store };
+}
+async function directDownload(send) {
+  const x = backgroundCase(send);
+  const taken = await x.c.take({ id: 7, url: 'https://files.example/Game.pkg', finalUrl: 'https://files.example/Game.pkg' }, 'Game.pkg');
+  return { taken, calls: x.calls };
+}
+(async () => {
+  const refused = await directDownload('refused');
+  ok(refused.taken === false && refused.calls.cancel === 0, 'a console refusal leaves the browser download alive');
+  const down = await directDownload('down');
+  ok(down.taken === false && down.calls.cancel === 0, 'an unreachable console leaves the browser download alive');
+  const accepted = await directDownload('ok');
+  ok(accepted.taken === true && accepted.calls.cancel === 1 && accepted.calls.erase === 1, 'an accepted direct download is cancelled here');
+  const part = backgroundCase('ok');
+  const partTaken = await part.c.take({ id: 8, url: 'https://files.example/Game.part1.rar' }, 'Game.part1.rar');
+  ok(partTaken === true && part.calls.cancel === 1, 'a RAR part still waits in the basket, not in the browser downloads');
+  const race = backgroundCase('ok');
+  await Promise.all([
+    race.c.take({ id: 9, url: 'https://files.example/Game.part1.rar' }, 'Game.part1.rar'),
+    race.c.take({ id: 10, url: 'https://files.example/Game.part2.rar' }, 'Game.part2.rar')
+  ]);
+  ok(race.store.basket.length === 2 && race.store.basket[0].name === 'Game.part1.rar' && race.store.basket[1].name === 'Game.part2.rar',
+    'two RAR parts taken together both stay in the basket');
+  const noStore = backgroundCase('ok', true);
+  const noStoreTaken = await noStore.c.take({ id: 11, url: 'https://files.example/Game.part3.rar' }, 'Game.part3.rar');
+  ok(noStoreTaken === false && noStore.calls.cancel === 0, 'if the basket cannot store a part, the browser download stays alive');
+})().catch((e) => { ok(false, 'extension download regression test crashed: ' + e.message); });

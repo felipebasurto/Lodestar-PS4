@@ -195,3 +195,23 @@ FUSE mount and third-party SMB/NFS client code are not part of the product.
 Check: test through `test/http_test.c` (removed routes are 404 and absent from `/api/agent`);
 read for build and source inventory.
 Source: user direction (2026-11-26): laser-focus the repository on USB hard drives.
+
+
+### WEBAPI-11: write authorization and relay authentication fail closed
+A mutating panel request whose peer cannot be identified, or whose network peer is not an allowed local
+IPv4 peer, is refused. Unix sockets are accepted only for the host-test harness. The links relay derives
+authentication only from the request header block, never from body bytes, admits only local-network IPv4
+helpers, and parses Content-Length strictly.
+Check: test (network security boundary). Tests: `test/web_test.c`, `test/links_test.c`.
+Source: web/relay authorization audit 2026-11-29.
+
+### WEBAPI-12: outbound HTTP framing is strict and size arithmetic saturates
+Outbound URL parsing rejects malformed ports, trailing authority garbage, userinfo ambiguity, spaces and
+control characters. Non-default ports are included in `Host`. Responses with duplicate or conflicting
+`Content-Length`/`Transfer-Encoding`, unknown transfer codings, invalid chunk sizes, missing chunk CRLF,
+overlong lines/headers or truncated framing values are damaged evidence, never guessed or reused. Sizes
+and block counts supplied by servers saturate rather than wrap; partial-download resume requires a strong
+quoted ETag, and valid JSON Unicode surrogate pairs decode to their single UTF-8 scalar while unpaired
+surrogates remain replacement characters.
+Check: test (network parser boundary and large input space). Test: `test/links_test.c`.
+Source: outbound HTTP/links audit 2026-11-29.

@@ -79,7 +79,8 @@ static const char *transfer(const char *name, const uint8_t *data, size_t len, u
         close(sv[1]);
         return "busy";
     }
-    sender_t s = {sv[0], data + pre, len - pre};
+    size_t send_len = pre < len ? len - pre : 0;
+    sender_t s = {sv[0], data + (pre < len ? pre : len), send_len};
     pthread_t th;
     pthread_create(&th, NULL, send_all, &s);
     size_t n = 0;
@@ -155,6 +156,28 @@ int main(void) {
     data = load(src, &len);
     r = transfer("Update.pkg", data, len, len, 100);
     CHECK(strstr(r, "\"ok\":true") && exists_in("Update.pkg"));
+
+    printf("a link left as the part file is never written through\n");
+    {
+        char victim[256], part[256];
+        snprintf(victim, sizeof(victim), "%s/victim.bin", g_dir);
+        snprintf(part, sizeof(part), "%s/.ps4mount-upload.part", g_dir);
+        FILE *vf = fopen(victim, "wb");
+        fputs("keep-me", vf);
+        fclose(vf);
+        unlink(part);
+        CHECK(!symlink(victim, part));
+        r = transfer("Link.pkg", data, len, len, 0);
+        CHECK(strstr(r, "\"ok\":true") && exists_in("Link.pkg"));
+        char back[16] = "";
+        vf = fopen(victim, "rb");
+        CHECK(vf && fread(back, 1, sizeof(back) - 1, vf) == 7 && !strcmp(back, "keep-me"));
+        if (vf)
+            fclose(vf);
+    }
+    printf("bytes read past the declared length are not copied\n");
+    r = transfer("Pre.pkg", data, len, len, len + 16);
+    CHECK(strstr(r, "\"ok\":true") && exists_in("Pre.pkg"));
     free(data);
 
     printf("unsupported package: stopped once its start is in\n");

@@ -196,13 +196,19 @@ int sfo_parse(const uint8_t *d, size_t len, sfo_t *out) {
         uint64_t key = (uint64_t)ko + kof, val = (uint64_t)dof + vof;
         if (key >= len || val > len || (fmt == 0x404 ? 4 : ln) > len - val)
             return -1;
-        sfo_item_t *it = &out->items[out->count++];
+        if (fmt == 0x404 && ln != 4)
+            return -1;
         size_t kl = strnlen((const char *)d + key, len - key);
+        if (kl == len - key)
+            return -1;
+        const uint8_t *v = d + val;
+        if (fmt == 0x0204 && (!ln || v[ln - 1]))
+            return -1;
+        sfo_item_t *it = &out->items[out->count++];
         if (kl > sizeof(it->key) - 1)
             kl = sizeof(it->key) - 1;
         memcpy(it->key, d + key, kl);
         it->key[kl] = 0;
-        const uint8_t *v = d + val;
         if (fmt == 0x404) {
             it->is_int = 1;
             it->ival = le32(v);

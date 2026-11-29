@@ -82,6 +82,14 @@ static inline int remove_detached_ok(int app_mounted, int patch_mounted, int add
     return !app_mounted && !patch_mounted && !addcont_mounted;
 }
 
+
+/* Ending the delete screen remounts ordinary managed titles, but never the title whose
+ * user delete is still waiting for the system outcome. Remounting that one could expose
+ * the USB payload again while the system uninstaller is still committed to removing it. */
+static inline int delete_window_remount_ok(int managed_used, int delete_pending) {
+    return managed_used && !delete_pending;
+}
+
 /* Pending user-delete outcome (DEL-6). report is -1 when no uninstall result line arrived,
  * 0 for a zero/success result and 1 for nonzero/failure. db_state is 0 unknown, 1 registered
  * and 2 confirmed unregistered by a successful fresh read. seen_registered means a successful

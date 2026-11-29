@@ -32,6 +32,8 @@ typedef struct {
 typedef struct {
     int count, drive_count, spanish, setup, overflow, db_corrupt;
     char version[48], db_corrupt_reason[160];
+    int64_t notice_ts;
+    char notice_text[256];
     activity_info activity;
     coexist_info coexist;
     drive drives[DRIVE_LIMIT];
@@ -39,7 +41,7 @@ typedef struct {
 } library;
 
 typedef struct {
-    int organize, internal, dlc_mode, dlc_big, language, autorun, batch, batch_size, klog;
+    int organize, internal, dlc_mode, dlc_big, language, autorun, batch, batch_size, klog, restored_count;
 } settings;
 
 enum { API_ERR_NONE = 0, API_ERR_SOCKET = 1, API_ERR_CONNECT = 2, API_ERR_EXCHANGE = 3 };
@@ -64,6 +66,7 @@ int api_result(const response *res, char *message, size_t size);
 int api_scan_active(const response *res);
 int api_status(const response *res, activity_info *act, coexist_info *cx, int *db_corrupt,
                char *db_reason, size_t db_reason_cap);
+int api_latest_notice(const response *res, int64_t *ts, char *text, size_t cap);
 
 enum { DOWNLOAD_LIMIT = 32 };
 
@@ -83,5 +86,8 @@ typedef struct {
     struct { char id[16], label[48]; } items[DRIVE_LIMIT];
 } destinations;
 
+enum { LOG_TEXT_LIMIT = 16384 };
+
 int api_downloads(const response *res, downloads *out);
 int api_destinations(const response *res, destinations *out);
+int api_log(const response *res, char *out, size_t cap);

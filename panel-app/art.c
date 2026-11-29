@@ -68,8 +68,10 @@ uint32_t *decode_art_ex(const char *body, size_t size, uint32_t *accent, uint32_
                 blue += b;
             }
         }
-        if (accent)
-            *accent = (red >> 17) << 16 | (green >> 17) << 8 | (blue >> 17);
+        if (accent) {
+            unsigned n = ART_SIZE * ART_SIZE;
+            *accent = (red / n) << 16 | (green / n) << 8 | (blue / n);
+        }
         if (out_opaque)
             *out_opaque = opaque;
         if (out_thumb64) {

@@ -49,3 +49,11 @@ remains limited to one title's bounded pkg set or one cache metadata operation; 
 fingerprinting and response assembly stay outside it.
 Check: read for the ownership invariant and its interaction with scan invalidation.
 Source: worker cache-miss architecture review 2026-11-25.
+### TCACHE-5: persisted cache lines are strict, escaped and droppable as one entry
+The tab-separated cache is external input. Fingerprints, decimal fields, version/name/content strings,
+add-on title lists and add-on descriptor lists must parse completely and fit their decision widths.
+Free-text fields are escaped on save and unescaped on load so control bytes cannot split or join records.
+A damaged line drops only that entry (including any partially inserted add-on allocation) and the title
+is scanned again; malformed fragments never become authoritative evidence.
+Check: test (external persisted format and cache corruption boundary). Test: `test/titlecache_test.c`.
+Source: strict cache audit 2026-11-29.

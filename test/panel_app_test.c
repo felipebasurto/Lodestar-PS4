@@ -194,8 +194,20 @@ static panel_result mock_perform(void *ctx, const panel_request *req, const int 
         case TASK_SAVE:
         case TASK_SCAN:
         case TASK_CHANGE:
+        case TASK_STOP:
             r.ok = 1;
             snprintf(r.message, sizeof(r.message), "Done");
+            break;
+        case TASK_LOG:
+            r.log_text = calloc(1, 2048);
+            assert(r.log_text != NULL);
+            for (int li = 1; li <= 30; li++) {
+                char ln[64];
+                snprintf(ln, sizeof(ln), "2026-11-29 20:20:%02d [scan] line %d\n", li, li);
+                size_t cur = strlen(r.log_text);
+                snprintf(r.log_text + cur, 2048 - cur, "%s", ln);
+            }
+            r.ok = 1;
             break;
         case TASK_ADDR:
             r.ok = 1;
@@ -644,7 +656,7 @@ static void test_deterministic_input_fuzz(void) {
             panel_app_tick(&app, &pad, now);
 
             /* Assert state invariants on EVERY tick */
-            assert(app.page >= LIBRARY && app.page <= DOWNLOADS);
+            assert(app.page >= LIBRARY && app.page <= LOGVIEW);
             assert(app.wheel_at >= -1 && app.wheel_at <= 5);
             if (app.visible_count == 0)
                 assert(app.selected == 0);
@@ -938,6 +950,153 @@ static void test_activity_progress_and_coexist_prompt(void) {
     mock_destroy(&m);
 }
 
+/* PANEL-15: in-app log viewer (open from Settings via Triangle, scroll, refresh, Back). */
+static void test_log_viewer_and_restore_polling(void) {
+    mock_env m;
+    mock_init(&m);
+    m.empty_catalog = 1;
+
+    applog log;
+    applog_open(&log, NULL, 0);
+    panel_app app;
+    assert(panel_app_init(&app, make_platform(&m), &log, 1) == 0);
+    assert(panel_app_start_worker(&app) == 0);
+
+    int64_t now = 1000;
+    panel_pad idle = {.connected = 1};
+    panel_app_tick(&app, &idle, now);
+    wait_finished(&m, 1);
+    now += 16;
+    panel_app_tick(&app, &idle, now);
+
+    /* Open Settings via L2 wheel, then open LOGVIEW via Triangle. */
+    panel_pad l2 = {.connected = 1, .buttons = PANEL_BTN_L2};
+    panel_pad l2_settings = {.connected = 1, .buttons = PANEL_BTN_L2, .lx = 0, .ly = 110};
+    now += 16;
+    panel_app_tick(&app, &l2, now);
+    now += 16;
+    panel_app_tick(&app, &l2_settings, now);
+    int prev_fin = m.finished_count;
+    now += 16;
+    panel_app_tick(&app, &idle, now); /* release wheel -> SETTINGS, queues TASK_CONFIG */
+    assert(app.page == SETTINGS);
+    now += 16;
+    panel_app_tick(&app, &idle, now);
+    wait_finished(&m, prev_fin + 1);
+    now += 16;
+    panel_app_tick(&app, &idle, now);
+
+    panel_pad tri = {.connected = 1, .buttons = PANEL_BTN_TRIANGLE};
+    prev_fin = m.finished_count;
+    now += 16;
+    panel_app_tick(&app, &tri, now);
+    assert(app.page == LOGVIEW && app.log_back == SETTINGS);
+    now += 16;
+    panel_app_tick(&app, &idle, now); /* schedule() submits TASK_LOG */
+    wait_finished(&m, prev_fin + 1);
+    now += 16;
+    panel_app_tick(&app, &idle, now);
+    assert(app.log_ready == 1 && app.log_lines == 30 && app.log_scroll == 30 - LOG_VISIBLE_LINES);
+
+    /* Scroll up with UP and L1, then return to SETTINGS via Circle. */
+    panel_pad up = {.connected = 1, .buttons = PANEL_BTN_UP};
+    now += 16;
+    panel_app_tick(&app, &up, now);
+    assert(app.log_scroll == 30 - LOG_VISIBLE_LINES - 1);
+    panel_pad l1 = {.connected = 1, .buttons = PANEL_BTN_L1};
+    now += 16;
+    panel_app_tick(&app, &l1, now);
+    assert(app.log_scroll == 0);
+
+    panel_pad circle = {.connected = 1, .buttons = PANEL_BTN_CIRCLE};
+    now += 16;
+    panel_app_tick(&app, &circle, now);
+    assert(app.page == SETTINGS && !app.quit);
+
+    /* Square in Settings when restored_count > 0 calls POST /api/restored/forget and returns to LIBRARY. */
+    app.config.restored_count = 2;
+    panel_pad sq = {.connected = 1, .buttons = PANEL_BTN_SQUARE};
+    prev_fin = m.finished_count;
+    now += 16;
+    panel_app_tick(&app, &sq, now);
+    now += 16;
+    panel_app_tick(&app, &idle, now); /* schedule() submits TASK_CHANGE /api/restored/forget */
+    wait_finished(&m, prev_fin + 1);
+    now += 16;
+    panel_app_tick(&app, &idle, now); /* accept TASK_CHANGE + schedule queued TASK_LOAD */
+    wait_finished(&m, prev_fin + 2);
+    now += 16;
+    panel_app_tick(&app, &idle, now);
+    assert(!strcmp(m.last_change_path, "/api/restored/forget"));
+    assert(app.page == LIBRARY && app.scan_until > now && app.config.restored_count == 0);
+
+    /* Settings -> Console -> Stop payload sends POST /api/stop and marks app offline cleanly. */
+    app.page = SETTINGS;
+    app.config_ready = 1;
+    app.category = 2;
+    app.in_sidebar = 0;
+    app.setting_row = 4; /* count=3 (Console), count+1=4 -> Stop payload */
+    panel_pad cross = {.connected = 1, .buttons = PANEL_BTN_CROSS};
+    prev_fin = m.finished_count;
+    now += 16;
+    panel_app_tick(&app, &cross, now);
+    now += 16;
+    panel_app_tick(&app, &idle, now); /* schedule() submits TASK_STOP */
+    wait_finished(&m, prev_fin + 1);
+    now += 16;
+    panel_app_tick(&app, &idle, now);
+    assert(m.req_counts[TASK_STOP] == 1 && app.online == 0 && app.page == LIBRARY && app.catalog == NULL);
+
+    panel_app_destroy(&app);
+    applog_close(&log);
+    mock_destroy(&m);
+}
+
+/* PANEL-15: a FAILED /api/restored/forget must not lose restored_count — the daemon still
+ * has the returned games, so Square (Re-add returned) must stay offered for a retry. */
+static void test_restored_forget_failure_keeps_count(void) {
+    mock_env m;
+    mock_init(&m);
+    applog log;
+    applog_open(&log, NULL, 4096);
+
+    panel_app app;
+    assert(panel_app_init(&app, make_platform(&m), &log, 0) == 0);
+    assert(panel_app_start_worker(&app) == 0);
+
+    /* Settings page from the start so no background art fetches interleave the sequence. */
+    app.page = SETTINGS;
+    app.config_ready = 1;
+    app.config.restored_count = 2;
+    app.original_config.restored_count = 2;
+
+    panel_pad idle = {.connected = 1};
+    int64_t now = 1000;
+    panel_app_tick(&app, &idle, now);
+    wait_finished(&m, 1); /* Initial TASK_LOAD completes; nothing else is scheduled on this page. */
+    now += 16;
+    panel_app_tick(&app, &idle, now);
+    assert(app.online == 1);
+
+    pthread_mutex_lock(&m.mu);
+    m.fail_http = 1;
+    pthread_mutex_unlock(&m.mu);
+
+    panel_pad sq = {.connected = 1, .buttons = PANEL_BTN_SQUARE};
+    now += 16;
+    panel_app_tick(&app, &sq, now);
+    now += 16;
+    panel_app_tick(&app, &idle, now); /* schedule() submits the forget write */
+    wait_started(&m, 2);
+
+    assert(!strcmp(m.last_change_path, "/api/restored/forget"));
+    assert(app.config.restored_count == 2);
+
+    panel_app_destroy(&app);
+    applog_close(&log);
+    mock_destroy(&m);
+}
+
 int main(void) {
     test_cooperative_shutdown_and_no_post_quit_mutation();
     test_write_not_clobbered_by_read();
@@ -947,6 +1106,8 @@ int main(void) {
     test_deterministic_input_fuzz();
     test_menu_feel_repeat_hysteresis_and_memory();
     test_activity_progress_and_coexist_prompt();
-    puts("PANEL-10/11/12/13/14 app lifecycle, worker safety, applog, progress, coexist and 15000-tick fuzz hold");
+    test_log_viewer_and_restore_polling();
+    test_restored_forget_failure_keeps_count();
+    puts("PANEL-10/11/12/13/14/15 app lifecycle, worker safety, applog, progress, coexist, logview and 15000-tick fuzz hold");
     return 0;
 }

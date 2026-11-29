@@ -3,6 +3,7 @@
  * Origin records of moved pkgs and the list of restored pkgs. */
 #include "origin.h"
 
+#include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
 #include <string.h>
@@ -16,10 +17,26 @@ static int append_line(const char *path, const char *line) {
     int fd = open(path, O_WRONLY | O_CREAT | O_APPEND, 0666);
     if (fd < 0)
         return -1;
-    size_t len = strlen(line);
-    int rc = write(fd, line, len) == (ssize_t)len ? 0 : -1;
-    fsync(fd);
-    close(fd);
+    size_t len = strlen(line), done = 0;
+    int rc = 0;
+    while (done < len) {
+        ssize_t n = write(fd, line + done, len - done);
+        if (n < 0) {
+            if (errno == EINTR)
+                continue;
+            rc = -1;
+            break;
+        }
+        if (!n) {
+            rc = -1;
+            break;
+        }
+        done += (size_t)n;
+    }
+    if (!rc && fsync(fd))
+        rc = -1;
+    if (close(fd))
+        rc = -1;
     return rc;
 }
 
@@ -27,20 +44,27 @@ int origin_add(const char *game_dir, const char *rel, const char *orig) {
     char path[1024], line[2048];
     if (strchr(rel, '\t') || strchr(rel, '\n') || strchr(orig, '\t') || strchr(orig, '\n'))
         return -1;
-    snprintf(path, sizeof(path), "%s/" ORIGIN_FILE, game_dir);
-    snprintf(line, sizeof(line), "%s\t%s\n", rel, orig);
+    int pn = snprintf(path, sizeof(path), "%s/" ORIGIN_FILE, game_dir);
+    int ln = snprintf(line, sizeof(line), "%s\t%s\n", rel, orig);
+    if (pn < 0 || pn >= (int)sizeof(path) || ln < 0 || ln >= (int)sizeof(line))
+        return -1;
     return append_line(path, line);
 }
 
 int origin_find(const char *game_dir, const char *rel, char *orig, size_t n) {
     char path[1024], line[2048];
-    snprintf(path, sizeof(path), "%s/" ORIGIN_FILE, game_dir);
+    int pn = snprintf(path, sizeof(path), "%s/" ORIGIN_FILE, game_dir);
+    if (pn < 0 || pn >= (int)sizeof(path))
+        return -1;
     FILE *f = fopen(path, "r");
     if (!f)
         return -1;
     size_t rl = strlen(rel);
     int found = 0;
     while (fgets(line, sizeof(line), f)) {
+        size_t len = strlen(line);
+        if (!len || line[len - 1] != '\n')
+            continue;
         line[strcspn(line, "\r\n")] = 0;
         if (!strncmp(line, rel, rl) && line[rl] == '\t' && line[rl + 1]) {
             snprintf(orig, n, "%s", line + rl + 1);
@@ -55,7 +79,9 @@ int restored_add(const char *list, const char *rel, uint64_t size) {
     char line[1200];
     if (strchr(rel, '\t') || strchr(rel, '\n'))
         return -1;
-    snprintf(line, sizeof(line), "%s\t%llu\n", rel, (unsigned long long)size);
+    int ln = snprintf(line, sizeof(line), "%s\t%llu\n", rel, (unsigned long long)size);
+    if (ln < 0 || ln >= (int)sizeof(line))
+        return -1;
     return append_line(list, line);
 }
 
@@ -64,9 +90,16 @@ int restored_has(const char *list, const char *rel, uint64_t size) {
     FILE *f = fopen(list, "r");
     if (!f)
         return 0;
-    snprintf(want, sizeof(want), "%s\t%llu", rel, (unsigned long long)size);
+    int wn = snprintf(want, sizeof(want), "%s\t%llu", rel, (unsigned long long)size);
+    if (wn < 0 || wn >= (int)sizeof(want)) {
+        fclose(f);
+        return 0;
+    }
     int found = 0;
     while (!found && fgets(line, sizeof(line), f)) {
+        size_t len = strlen(line);
+        if (!len || line[len - 1] != '\n')
+            continue;
         line[strcspn(line, "\r\n")] = 0;
         found = !strcmp(line, want);
     }
@@ -74,9 +107,29 @@ int restored_has(const char *list, const char *rel, uint64_t size) {
     return found;
 }
 
+int restored_count(const char *list) {
+    char line[1200];
+    FILE *f = fopen(list, "r");
+    if (!f)
+        return 0;
+    int n = 0;
+    while (fgets(line, sizeof(line), f)) {
+        size_t len = strlen(line);
+        if (!len || line[len - 1] != '\n')
+            continue;
+        line[strcspn(line, "\r\n")] = 0;
+        if (line[0])
+            n++;
+    }
+    fclose(f);
+    return n;
+}
+
 int origin_free_path(const char *root, const char *orig, char *out, size_t n) {
     struct stat st;
-    snprintf(out, n, "%s/%s", root, orig);
+    int rn = snprintf(out, n, "%s/%s", root, orig);
+    if (rn < 0 || (size_t)rn >= n)
+        return -1;
     if (stat(out, &st))
         return 0;
     const char *name = strrchr(orig, '/');
@@ -84,7 +137,9 @@ int origin_free_path(const char *root, const char *orig, char *out, size_t n) {
     const char *dot = strrchr(name, '.');
     size_t base = dot && dot != name ? (size_t)(dot - orig) : strlen(orig);
     for (int i = 1; i < 100; i++) {
-        snprintf(out, n, "%s/%.*s (%d)%s", root, (int)base, orig, i, orig + base);
+        rn = snprintf(out, n, "%s/%.*s (%d)%s", root, (int)base, orig, i, orig + base);
+        if (rn < 0 || (size_t)rn >= n)
+            return -1;
         if (stat(out, &st))
             return 0;
     }

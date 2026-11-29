@@ -207,6 +207,26 @@ static void test_scan(void) {
         unlink(old);
     }
 
+    {
+        char bad[PATH_MAX];
+        snprintf(bad, sizeof(bad), "%s-damaged.txt", root);
+        FILE *f = fopen(bad, "w");
+        fprintf(f, "#rules 3\n");
+        fprintf(f, "%d\t100\t1\tgd\tCUSA00001\t%s\t01.00\tnot-a-count\t-\t/x/game.pkg\n", CAT_OK, GAME_CID);
+        fclose(f);
+        catalog_t b = {0};
+        CHECK(catalog_load(&b, bad) == 0);
+        catalog_free(&b);
+
+        FILE *f2 = fopen(bad, "w");
+        fprintf(f2, "#rules 3\n");
+        fprintf(f2, "%d\t100\t1\tgd\tPCSX20007\tEP0001-PCSX20007_00-A\t01.00\t0\t-\t/x/homebrew.pkg\n", CAT_OK);
+        fclose(f2);
+        CHECK(catalog_load(&b, bad) == 1 && b.pkgs[0].state == CAT_OK);
+        catalog_free(&b);
+        unlink(bad);
+    }
+
     /* a pkg that changes size or time is read again */
     catalog_t e = {0};
     catalog_walk(&e, root, NULL, NULL, NULL, 0);
@@ -463,6 +483,31 @@ static void test_license_only_addon(void) {
     rmdir(root);
 }
 
+static void test_unterminated_sfo_string(void) {
+    printf("catalog: malformed SFO string fails closed\n");
+    char root[] = "/tmp/ps4mount-cat-sfo-XXXXXX";
+    if (!mkdtemp(root)) {
+        CHECK(0);
+        return;
+    }
+    pkg_at(root, "Game/app.pkg", GAME_CID, "gd", 1, 0x4000, 0x4000, "01.00");
+    char fp[PATH_MAX];
+    snprintf(fp, sizeof(fp), "%s/Game/app.pkg", root);
+    FILE *f = fopen(fp, "r+b");
+    CHECK(f != NULL);
+    if (f) {
+        fseek(f, 0x2028, SEEK_SET);
+        fputc(2, f);
+        fclose(f);
+    }
+    catalog_t c = {0};
+    CHECK(catalog_walk(&c, root, NULL, NULL, NULL, 0) == 1);
+    CHECK(catalog_read(&c) == 1);
+    CHECK(c.npkgs == 1 && c.pkgs[0].state == CAT_BAD);
+    catalog_free(&c);
+    cleanup(root);
+}
+
 int main(void) {
     test_scan();
     test_large_catalog();
@@ -470,6 +515,7 @@ int main(void) {
     test_choose();
     test_classics();
     test_license_only_addon();
+    test_unterminated_sfo_string();
     printf("%d checks, %d failed\n", g_checks, g_failed);
     return g_failed ? 1 : 0;
 }

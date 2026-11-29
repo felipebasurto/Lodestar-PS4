@@ -18,6 +18,7 @@ ROOT = os.path.dirname(HERE)
 sys.path.insert(0, os.path.join(ROOT, "tools"))
 
 import driveaudit  # noqa: E402
+import exfatmap  # noqa: E402
 
 TOOL = os.path.join(ROOT, "tools", "driveaudit.py")
 
@@ -80,6 +81,45 @@ class AuditTest(unittest.TestCase):
         findings, stats = self.audit()
         self.assertEqual(findings, [])
         self.assertEqual(stats["pkgs"], 1)
+
+    def test_license_only_body_bounds_do_not_wrap(self):
+        p = self.pkg("wrap-dlc.pkg", content_id=DLC_CID, size=0x4000, declared=0)
+        with open(p, "r+b") as f:
+            f.seek(0x20)
+            f.write(struct.pack(">QQ", (1 << 64) - 0x1000, 0x3000))
+            f.seek(0x77)
+            f.write(b"\x1c")
+        findings, _ = self.audit()
+        self.assertIn("size-zero", self.checks(findings))
+        self.assertNotIn("size-short", self.checks(findings))
+
+    def test_exfatmap_license_only_uses_body_bounds(self):
+        p = self.pkg("ac.pkg", content_id=DLC_CID, size=0x4000, declared=0)
+        with open(p, "r+b") as f:
+            f.seek(0x20)
+            f.write(struct.pack(">QQ", 0x2000, 0x2000))
+            f.seek(0x77)
+            f.write(b"\x1c")
+        with open(p, "rb") as f:
+            hdr = f.read(0x1000)
+
+        class HeaderOnly:
+            def read_first_4k_through_extents(self, extents, data_length):
+                return hdr
+
+        entry = {"name": "ac.pkg", "data_length": len(hdr)}
+        pkg = exfatmap.ExFatVolume.inspect_pkg_header(HeaderOnly(), entry, [])
+        self.assertEqual(pkg["declared_pkg_size"], 0x4000)
+
+    @unittest.skipIf(hasattr(os, "geteuid") and os.geteuid() == 0, "root can read chmodded folders")
+    def test_unreadable_folder_is_reported(self):
+        locked = os.path.join(self.root, "locked")
+        os.makedirs(locked)
+        os.chmod(locked, 0)
+        self.addCleanup(lambda: os.chmod(locked, 0o700))
+        findings, _ = self.audit()
+        self.assertIn("unreadable", self.checks(findings))
+        self.assertIn("locked", findings[0]["path"])
 
     def test_bad_magic(self):
         self.pkg("notapkg.pkg", magic=b"PK\x03\x04")

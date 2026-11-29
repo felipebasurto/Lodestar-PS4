@@ -123,7 +123,11 @@ static void answer(int fd, int ok, const char *msg) {
 static int write_all(int fd, const uint8_t *p, size_t n) {
     while (n) {
         ssize_t w = write(fd, p, n);
-        if (w <= 0)
+        if (w < 0 && errno == EINTR)
+            continue;
+        if (!w)
+            errno = EIO;
+        if (w < 0 || !w)
             return -1;
         p += w;
         n -= (size_t)w;
@@ -175,19 +179,27 @@ static int free_name(const char *dir, const char *name, char *out, size_t n) {
 static void *receive(void *arg) {
     job_t *j = arg;
     char msg[512] = "";
-    int out = open(j->part, O_WRONLY | O_CREAT | O_TRUNC, 0666), checked = 0, rc = 0;
+    /* the fixed part name is Lodestar's own temporary file, never a link someone left:
+     * remove a stale one and create a new file exclusively (an incomplete upload never resumes) */
+    unlink(j->part);
+    int out = open(j->part, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0666), checked = 0, rc = 0;
     uint64_t got = 0;
     /* a sender that drips a byte every minute would hold the slot forever:
      * two hours is far past any real pkg over a LAN */
     time_t deadline = time(NULL) + 7200;
     uint8_t *buf = mem_alloc(CHUNK);
-    if (out < 0 || !buf) {
+    if (out < 0) {
         snprintf(msg, sizeof(msg), TR("cannot write %.300s: %s", "no se puede escribir %.300s: %s"), j->part, strerror(errno));
+        rc = -1;
+    } else if (!buf) {
+        snprintf(msg, sizeof(msg), "%s", TR("no memory for the upload", "no hay memoria para la subida"));
         rc = -1;
     }
     if (!rc && j->pre_len) {
         size_t take = j->pre_len < j->length ? j->pre_len : (size_t)j->length;
-        rc = write_all(out, j->pre, take);
+        if ((rc = write_all(out, j->pre, take)))
+            snprintf(msg, sizeof(msg), TR("%s: write failed (%s): is the drive full?", "%s: falló la escritura (%s): ¿está llena la unidad?"),
+                     j->name, strerror(errno));
         got = take;
     }
     while (!rc && got < j->length) {
@@ -198,6 +210,8 @@ static void *receive(void *arg) {
         }
         size_t want = j->length - got < CHUNK ? (size_t)(j->length - got) : CHUNK;
         ssize_t r = read(j->fd, buf, want);
+        if (r < 0 && errno == EINTR)
+            continue;
         if (r <= 0) {
             snprintf(msg, sizeof(msg),
                      TR("%s: the transfer stopped after %llu of %llu bytes", "%s: la transferencia se cortó tras %llu de %llu bytes"),
@@ -281,6 +295,8 @@ int upload_start(int fd, const char *dir, const char *name, uint64_t length, con
         pthread_mutex_unlock(&g_mu);
         return -1;
     }
+    if (pre_len > length)
+        pre_len = (size_t)length;
     j->fd = fd;
     j->length = length;
     j->fw = fw;

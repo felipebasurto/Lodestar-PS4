@@ -105,12 +105,10 @@ int panel_renderer_init(panel_renderer *r) {
     r->shadow = malloc((size_t)WIDTH * HEIGHT * sizeof(*r->shadow));
     if (!r->shadow)
         return -1;
-    for (int i = 0; i < WHEEL_ITEMS; i++) {
-        r->wheel_bg[i] = malloc((size_t)PANEL_WHEEL_W * PANEL_WHEEL_H * sizeof(uint32_t));
-        if (!r->wheel_bg[i]) {
-            panel_renderer_close(r);
-            return -1;
-        }
+    r->wheel_base = malloc((size_t)PANEL_WHEEL_BOX_W * PANEL_WHEEL_BOX_H * sizeof(uint32_t));
+    if (!r->wheel_base) {
+        panel_renderer_close(r);
+        return -1;
     }
     damage_mark_full(&r->dirty[0]);
     damage_mark_full(&r->dirty[1]);
@@ -120,10 +118,8 @@ int panel_renderer_init(panel_renderer *r) {
 void panel_renderer_close(panel_renderer *r) {
     free(r->shadow);
     r->shadow = NULL;
-    for (int i = 0; i < WHEEL_ITEMS; i++) {
-        free(r->wheel_bg[i]);
-        r->wheel_bg[i] = NULL;
-    }
+    free(r->wheel_base);
+    r->wheel_base = NULL;
     r->prev.valid = 0;
     damage_clear(&r->dirty[0]);
     damage_clear(&r->dirty[1]);
@@ -178,11 +174,16 @@ static void snapshot_from_view(view_snapshot *s, const panel_view *v) {
     s->loading_links = v->loading_links;
     s->loading_config = v->loading_config;
     s->loading_destinations = v->loading_destinations;
+    s->loading_log = v->loading_log;
+    s->log_ready = v->log_ready;
+    s->log_scroll = v->log_scroll;
+    s->log_lines = v->log_lines;
     s->catalog_gen = v->catalog_gen;
     s->art_gen = v->art_gen;
     s->links_gen = v->links_gen;
     s->config_gen = v->config_gen;
     s->dests_gen = v->dests_gen;
+    s->log_gen = v->log_gen;
     copy_str(s->focused_id, sizeof(s->focused_id), v->focused ? v->focused->id : "");
     copy_str(s->query, sizeof(s->query), v->query);
     copy_str(s->feedback, sizeof(s->feedback), v->feedback);
@@ -212,6 +213,9 @@ static int footer_differs(const view_snapshot *a, const view_snapshot *b) {
         return 1;
     if (b->page == DOWNLOADS &&
         ((a->entered_url[0] != 0) != (b->entered_url[0] != 0)))
+        return 1;
+    if (b->page == SETTINGS &&
+        ((a->config_ready && a->config.restored_count > 0) != (b->config_ready && b->config.restored_count > 0)))
         return 1;
     return 0;
 }
@@ -259,6 +263,10 @@ static int needs_full_page_redraw(const view_snapshot *p, const view_snapshot *c
             return 1;
         if ((!c->links_ready || !c->links_configured) && p->loading_links != c->loading_links)
             return 1;
+    } else if (c->page == LOGVIEW) {
+        if (p->log_ready != c->log_ready || p->loading_log != c->loading_log ||
+            p->log_gen != c->log_gen || p->log_scroll != c->log_scroll || p->log_lines != c->log_lines)
+            return 1;
     }
     return 0;
 }
@@ -270,7 +278,7 @@ static void draw_full_shadow(panel_renderer *r, const panel_view *v) {
         base.wheel = 0;
         base.wheel_at = -1;
         panel_draw(&base, sh);
-        panel_draw_wheel_open(v, sh, r->wheel_bg);
+        panel_draw_wheel_open(v, sh, r->wheel_base);
     } else {
         panel_draw(v, sh);
     }
@@ -323,18 +331,18 @@ int panel_renderer_present(panel_renderer *r, const panel_view *v, int back_idx,
             panel_draw_open_row_region(v, sh);
         else if (cur.page == DETAIL && (prev->holding != cur.holding || prev->held != cur.held))
             panel_draw_detail_verbs_region(v, sh);
-        panel_draw_wheel_open(v, sh, r->wheel_bg);
+        panel_draw_wheel_open(v, sh, r->wheel_base);
         damage_mark_full(&frame_dmg);
         r->stats.shadow_full_redraws++;
     } else if (prev->wheel && cur.wheel) {
         if (prev->wheel_at != cur.wheel_at) {
             if (prev->wheel_at >= 0) {
-                panel_draw_wheel_pill(v, sh, prev->wheel_at, r->wheel_bg[prev->wheel_at]);
-                damage_add(&frame_dmg, panel_wheel_pill_rect(prev->wheel_at));
+                panel_draw_wheel_restore(sh, prev->wheel_at, r->wheel_base);
+                damage_add(&frame_dmg, panel_wheel_sector_rect(prev->wheel_at));
             }
             if (cur.wheel_at >= 0) {
-                panel_draw_wheel_pill(v, sh, cur.wheel_at, r->wheel_bg[cur.wheel_at]);
-                damage_add(&frame_dmg, panel_wheel_pill_rect(cur.wheel_at));
+                panel_draw_wheel_selected(v, sh, cur.wheel_at);
+                damage_add(&frame_dmg, panel_wheel_sector_rect(cur.wheel_at));
             }
         }
         if (footer_changed) {
@@ -443,6 +451,7 @@ int panel_renderer_present(panel_renderer *r, const panel_view *v, int back_idx,
             }
         } else if (cur.page == SETTINGS && cur.config_ready) {
             int count = setting_start[cur.category + 1] - setting_start[cur.category];
+            int max_row = cur.category == 2 ? count + 1 : count;
             if (prev->category != cur.category) {
                 panel_draw_settings_sidebar_region(v, sh);
                 damage_add(&frame_dmg, panel_settings_sidebar_rect());
@@ -451,11 +460,11 @@ int panel_renderer_present(panel_renderer *r, const panel_view *v, int back_idx,
             } else if (prev->in_sidebar != cur.in_sidebar) {
                 panel_draw_settings_sidebar_item_region(v, sh, cur.category);
                 damage_add(&frame_dmg, panel_settings_sidebar_item_rect(cur.category));
-                if (prev->setting_row != cur.setting_row && prev->setting_row >= 0 && prev->setting_row <= count) {
+                if (prev->setting_row != cur.setting_row && prev->setting_row >= 0 && prev->setting_row <= max_row) {
                     panel_draw_settings_row_region(v, sh, prev->setting_row);
                     damage_add(&frame_dmg, panel_settings_row_rect(prev->setting_row, count));
                 }
-                if (cur.setting_row >= 0 && cur.setting_row <= count) {
+                if (cur.setting_row >= 0 && cur.setting_row <= max_row) {
                     panel_draw_settings_row_region(v, sh, cur.setting_row);
                     damage_add(&frame_dmg, panel_settings_row_rect(cur.setting_row, count));
                 }

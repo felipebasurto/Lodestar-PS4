@@ -5,8 +5,8 @@
 #include "draw.h"
 #include "lane.h"
 
-enum { PAGE = 8, PANEL_VISIBLE_ROWS = 7, ART_SLOTS = 20, SETTINGS_COUNT = 9 };
-enum page { LIBRARY, DETAIL, SETTINGS, PHONE, DOWNLOADS };
+enum { PAGE = 8, PANEL_VISIBLE_ROWS = 7, ART_SLOTS = 20, SETTINGS_COUNT = 9, LOG_VISIBLE_LINES = 20 };
+enum page { LIBRARY, DETAIL, SETTINGS, PHONE, DOWNLOADS, LOGVIEW };
 
 typedef struct {
     int y, h, is_open;
@@ -24,8 +24,10 @@ enum {
     PANEL_OPEN_ROW = 240,
     PANEL_EDGE = 24,
     PANEL_HEADER_BOTTOM = 112,
-    PANEL_WHEEL_W = 380,
-    PANEL_WHEEL_H = 96,
+    PANEL_WHEEL_BOX_X = 552,
+    PANEL_WHEEL_BOX_Y = 132,
+    PANEL_WHEEL_BOX_W = 816,
+    PANEL_WHEEL_BOX_H = 816,
 };
 
 typedef struct {
@@ -64,9 +66,10 @@ typedef struct {
     const coexist_info *coexist;
     int db_corrupt, coexist_prompt;
     int links_ready, dest_ready, dest, link_writing, waiting;
-    int loading_library, loading_links, loading_config, loading_destinations;
-    const char *query, *feedback, *entered_url, *local_url;
-    uint32_t catalog_gen, art_gen, links_gen, config_gen, dests_gen;
+    int loading_library, loading_links, loading_config, loading_destinations, loading_log;
+    const char *query, *feedback, *entered_url, *local_url, *log_text;
+    int log_ready, log_scroll, log_lines;
+    uint32_t catalog_gen, art_gen, links_gen, config_gen, dests_gen, log_gen;
     char art_last_id[10];
 } panel_view;
 
@@ -82,7 +85,7 @@ rect panel_header_rect(void);
 rect panel_footer_rect(void);
 rect panel_section_bar_rect(void);
 rect panel_list_rect(void);
-rect panel_wheel_pill_rect(int idx);
+rect panel_wheel_sector_rect(int idx);
 int panel_open_row_y(const panel_view *v);
 rect panel_open_row_rect(const panel_view *v);
 rect panel_hold_bar_rect(const panel_view *v);
@@ -106,8 +109,9 @@ void panel_draw_library_body_region(const panel_view *v, canvas c, rect clip);
 void panel_draw_open_row_region(const panel_view *v, canvas c);
 void panel_draw_hold_bar_delta(const panel_view *v, canvas c, int prev_held, rect *out_damage);
 void panel_draw_cover_region(const panel_view *v, canvas c, const char *id, rect r);
-void panel_draw_wheel_open(const panel_view *v, canvas c, uint32_t *pill_bg[WHEEL_ITEMS]);
-void panel_draw_wheel_pill(const panel_view *v, canvas c, int idx, const uint32_t *pill_bg);
+void panel_draw_wheel_open(const panel_view *v, canvas c, uint32_t *wheel_base);
+void panel_draw_wheel_restore(canvas c, int idx, const uint32_t *wheel_base);
+void panel_draw_wheel_selected(const panel_view *v, canvas c, int idx);
 void panel_draw_detail_verbs_region(const panel_view *v, canvas c);
 void panel_draw_settings_sidebar_region(const panel_view *v, canvas c);
 void panel_draw_settings_sidebar_item_region(const panel_view *v, canvas c, int category);

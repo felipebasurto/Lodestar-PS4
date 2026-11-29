@@ -28,6 +28,7 @@
 #include "json.h"
 #include "links.h"
 #include "pkgmake.h"
+#include "rar5dec.h"
 
 static int g_failed, g_checks;
 
@@ -133,6 +134,65 @@ static sfile_t *find_file(const char *name) {
     return NULL;
 }
 
+/* A small RAR5 header builder for the decoder's format-edge tests. */
+static size_t test_vint(uint8_t *out, uint64_t v) {
+    size_t n = 0;
+    do {
+        out[n] = (uint8_t)(v & 0x7f);
+        v >>= 7;
+        if (v)
+            out[n] |= 0x80;
+        n++;
+    } while (v);
+    return n;
+}
+
+static size_t test_vlen(uint64_t v) {
+    size_t n = 1;
+    while ((v >>= 7))
+        n++;
+    return n;
+}
+
+static uint32_t test_crc32(const uint8_t *p, size_t n) {
+    uint32_t c = 0xffffffffu;
+    for (size_t i = 0; i < n; i++) {
+        c ^= p[i];
+        for (int b = 0; b < 8; b++)
+            c = c & 1 ? 0xedb88320u ^ (c >> 1) : c >> 1;
+    }
+    return c ^ 0xffffffffu;
+}
+
+static size_t test_rar_head(uint8_t *out, uint64_t type, uint64_t flags, uint64_t data, const uint8_t *extra, size_t xn,
+                            const uint8_t *body, size_t bn) {
+    uint64_t size = test_vlen(type) + test_vlen(flags) + bn + xn;
+    if (flags & 1)
+        size += test_vlen(xn);
+    if (flags & 2)
+        size += test_vlen(data);
+    size_t o = 4;
+    o += test_vint(out + o, size);
+    o += test_vint(out + o, type);
+    o += test_vint(out + o, flags);
+    if (flags & 1)
+        o += test_vint(out + o, xn);
+    if (flags & 2)
+        o += test_vint(out + o, data);
+    if (bn)
+        memcpy(out + o, body, bn);
+    o += bn;
+    if (xn)
+        memcpy(out + o, extra, xn);
+    o += xn;
+    uint32_t c = test_crc32(out + 4, o - 4);
+    out[0] = (uint8_t)c;
+    out[1] = (uint8_t)(c >> 8);
+    out[2] = (uint8_t)(c >> 16);
+    out[3] = (uint8_t)(c >> 24);
+    return o;
+}
+
 static int send_all(int fd, const void *p, size_t n, int slow) {
     for (size_t o = 0; o < n;) {
         size_t l = n - o < 16384 ? n - o : 16384;
@@ -177,6 +237,68 @@ static int serve(int fd, const char *req) {
         head(fd, 302, extra, 0);
         return 0;
     }
+    if (!strcmp(path, "/host")) {
+        const char *h = strstr(req, "Host: ");
+        char v[128] = "";
+        if (h)
+            snprintf(v, sizeof(v), "%.*s", (int)strcspn(h + 6, "\r\n"), h + 6);
+        head(fd, 200, NULL, strlen(v));
+        send_all(fd, v, strlen(v), 0);
+        return -1;
+    }
+    if (!strcmp(path, "/dup-length")) {
+        static const char answer[] = "HTTP/1.1 200 OK\r\nContent-Length: 3\r\nContent-Length: 4\r\nConnection: close\r\n\r\nabc";
+        send_all(fd, answer, sizeof(answer) - 1, 0);
+        return -1;
+    }
+    if (!strcmp(path, "/te-length")) {
+        static const char answer[] = "HTTP/1.1 200 OK\r\nContent-Length: 9\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n1\r\na\r\n0\r\n\r\n";
+        send_all(fd, answer, sizeof(answer) - 1, 0);
+        return -1;
+    }
+    if (!strcmp(path, "/te-word")) {
+        static const char answer[] = "HTTP/1.1 200 OK\r\nTransfer-Encoding: xchunked\r\nConnection: close\r\n\r\n1\r\na\r\n0\r\n\r\n";
+        send_all(fd, answer, sizeof(answer) - 1, 0);
+        return -1;
+    }
+    if (!strcmp(path, "/te-dup")) {
+        static const char answer[] = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n1\r\na\r\n0\r\n\r\n";
+        send_all(fd, answer, sizeof(answer) - 1, 0);
+        return -1;
+    }
+    if (!strcmp(path, "/long-length")) {
+        char digits[65], answer[256];
+        memset(digits, '0', 63);
+        digits[63] = '1';
+        digits[64] = 0;
+        int an = snprintf(answer, sizeof(answer), "HTTP/1.1 200 OK\r\nContent-Length: %s\r\nConnection: close\r\n\r\n", digits);
+        send_all(fd, answer, (size_t)an, 0);
+        return -1;
+    }
+    if (!strcmp(path, "/bad-length")) {
+        static const char answer[] = "HTTP/1.1 200 OK\r\nContent-Length: 12x\r\nConnection: close\r\n\r\n012345678912";
+        send_all(fd, answer, sizeof(answer) - 1, 0);
+        return -1;
+    }
+    if (!strcmp(path, "/long-header")) {
+        char h[4600];
+        int n = snprintf(h, sizeof(h), "HTTP/1.1 200 OK\r\nX-Long: ");
+        memset(h + n, 'a', sizeof(h) - n - 8);
+        memcpy(h + sizeof(h) - 8, "\r\n\r\nabc", 7);
+        send_all(fd, h, sizeof(h) - 1, 0);
+        return -1;
+    }
+    if (!strcmp(path, "/chunk-good") || !strcmp(path, "/chunk-no-crlf") || !strcmp(path, "/chunk-cut") ||
+        !strcmp(path, "/chunk-bad-size")) {
+        static const char head_chunk[] = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n";
+        send_all(fd, head_chunk, sizeof(head_chunk) - 1, 0);
+        const char *body = !strcmp(path, "/chunk-good")   ? "4\r\nWiki\r\n5\r\npedia\r\n0\r\n\r\n"
+                           : !strcmp(path, "/chunk-no-crlf") ? "3\r\nabc0\r\n\r\n"
+                           : !strcmp(path, "/chunk-cut")     ? "3\r\nabc\r\n0\r\n"
+                                                             : "z\r\nabc\r\n0\r\n\r\n";
+        send_all(fd, body, strlen(body), 0);
+        return -1;
+    }
     if (strncmp(path, "/f/", 3)) {
         head(fd, 404, NULL, 0);
         return 0;
@@ -209,6 +331,17 @@ static int serve(int fd, const char *req) {
         return 0;
     }
     sfile_t *f = find_file(name);
+    if (!f && !strcmp(name, "huge.rar")) {
+        /* declares so large a file that the space arithmetic wraps unless it saturates */
+        sfile_t *seed = find_file("stray.rar");
+        unsigned long long huge = 1ull << 63;
+        if (ranged && a == 0 && b == 15 && seed && seed->size >= 16) {
+            snprintf(extra, sizeof(extra), "Content-Range: bytes 0-15/%llu\r\nETag: \"huge\"\r\n", huge);
+            head(fd, 206, extra, 16);
+            send_all(fd, seed->data, 16, 0);
+        }
+        return -1;
+    }
     if (!f) {
         head(fd, 404, NULL, 0);
         return 0;
@@ -481,6 +614,37 @@ static int relay_post(const char *path, const void *body, size_t len, char *out,
     return st;
 }
 
+/* One raw relay request written whole: a body byte pattern must not become a header. */
+static int relay_raw_status(const char *req, size_t len) {
+    int fd = socket(AF_INET, SOCK_STREAM, 0);
+    struct sockaddr_in a = {0};
+    a.sin_family = AF_INET;
+    a.sin_port = htons((uint16_t)links_relay_port());
+    a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    if (fd < 0 || connect(fd, (struct sockaddr *)&a, sizeof(a))) {
+        if (fd >= 0)
+            close(fd);
+        return -1;
+    }
+    size_t at = 0;
+    while (at < len) {
+        ssize_t w = write(fd, req + at, len - at);
+        if (w <= 0) {
+            close(fd);
+            return -1;
+        }
+        at += (size_t)w;
+    }
+    char resp[128];
+    ssize_t r = read(fd, resp, sizeof(resp) - 1);
+    close(fd);
+    if (r <= 0)
+        return -1;
+    resp[r] = 0;
+    int status = 0;
+    return sscanf(resp, "HTTP/1.1 %d", &status) == 1 ? status : -1;
+}
+
 static void *helper(void *arg) {
     (void)arg;
     int taken = 0;
@@ -648,6 +812,93 @@ int main(int argc, char **argv) {
     status();
     CHECK(njobs() == 0);
 
+    printf("== HTTP URLs and chunked answers are strict\n");
+    {
+        http_url_t pu;
+        CHECK(!http_parse_url("http://example.com:8080/a%20b?x=1", &pu) && pu.port == 8080 && !strcmp(pu.path, "/a%20b?x=1"));
+        CHECK(http_parse_url("http://example.com:80x/a", &pu) != 0);
+        CHECK(http_parse_url("http://example.com:/a", &pu) != 0);
+        CHECK(http_parse_url("http://evil\r\nX-Injected: 1/a", &pu) != 0);
+        CHECK(http_parse_url("http://example.com/a b", &pu) != 0);
+        char cu[256], ce[256];
+        http_req_t q = {0};
+        q.method = "GET";
+        http_resp_t hr;
+        snprintf(cu, sizeof(cu), "http://127.0.0.1:%d/chunk-good", g_port);
+        q.url = cu;
+        CHECK(!http_request(&q, &hr, ce, sizeof(ce)) && hr.status == 200 && hr.body.len == 9 && !memcmp(hr.body.data, "Wikipedia", 9));
+        http_resp_free(&hr);
+        const char *bad[] = {"chunk-no-crlf", "chunk-cut", "chunk-bad-size", "bad-length", "long-length", "long-header", "dup-length", "te-length", "te-word", "te-dup"};
+        for (int k = 0; k < 10; k++) {
+            snprintf(cu, sizeof(cu), "http://127.0.0.1:%d/%s", g_port, bad[k]);
+            ce[0] = 0;
+            CHECK(http_request(&q, &hr, ce, sizeof(ce)) != 0);
+            http_resp_free(&hr);
+        }
+        snprintf(cu, sizeof(cu), "http://127.0.0.1:%d/host", g_port);
+        CHECK(!http_request(&q, &hr, ce, sizeof(ce)) && hr.status == 200);
+        char want_host[64];
+        snprintf(want_host, sizeof(want_host), "127.0.0.1:%d", g_port);
+        CHECK(hr.body.len == strlen(want_host) && !memcmp(hr.body.data, want_host, hr.body.len));
+        http_resp_free(&hr);
+    }
+
+    printf("== an encrypted RAR size that would wrap is rejected\n");
+    {
+        uint8_t stream[256], xrec[37], body[3] = {0, 0, 0};
+        memset(xrec, 0, sizeof(xrec));
+        xrec[0] = 36; /* record payload: type + version + flags + lg + salt + iv */
+        xrec[1] = 1;  /* encryption record, without a password check (the first key is tried) */
+        for (int k = 0; k < 16; k++) {
+            xrec[5 + k] = (uint8_t)(0x30 + k);
+            xrec[21 + k] = (uint8_t)(0x50 + k);
+        }
+        size_t n = 0;
+        memcpy(stream, "Rar!\x1a\x07\x01\x00", 8);
+        n += 8;
+        n += test_rar_head(stream + n, 1, 0, 0, NULL, 0, NULL, 0);             /* main */
+        n += test_rar_head(stream + n, 2, 0x13, 1, xrec, sizeof(xrec), body, sizeof(body)); /* to next */
+        stream[n++] = 0x42;                                                   /* one byte cut across volumes */
+        n += test_rar_head(stream + n, 2, 0x0b, UINT64_MAX, xrec, sizeof(xrec), body, sizeof(body));
+        rar5keys_t *keys = rar5keys_new();
+        rar5keys_add(keys, "x");
+        rar5dec_t *dec = rar5dec_new(keys);
+        const uint8_t *plain = NULL;
+        ssize_t rr = rar5dec_feed(dec, stream, n, &plain);
+        CHECK(rr < 0 && strstr(rar5dec_error(dec), "damaged") != NULL);
+        rar5dec_free(dec);
+        rar5keys_free(keys);
+    }
+
+    printf("== JSON unicode escapes become UTF-8\n");
+    {
+        char js[32];
+        static const char emoji[] = "\"\\uD83D\\uDE00\"";
+        static const char unpaired[] = "\"\\uD83Dx\"";
+        CHECK(!jv_string(jv_of(emoji, sizeof(emoji) - 1), js, sizeof(js)) && !memcmp(js, "\xf0\x9f\x98\x80", 5));
+        CHECK(!jv_string(jv_of(unpaired, sizeof(unpaired) - 1), js, sizeof(js)) && !strcmp(js, "?x"));
+    }
+
+    printf("== a link left as a part file is removed, never written through\n");
+    reset_scan();
+    char victim[1200], trap[1200];
+    snprintf(victim, sizeof(victim), "%s/victim-created.bin", g_scan);
+    snprintf(trap, sizeof(trap), "%s/.ps4mount-links/1/v000.dl", g_scan);
+    snprintf(p, sizeof(p), "%s/.ps4mount-links", g_scan);
+    mkdir(p, 0777);
+    snprintf(p, sizeof(p), "%s/.ps4mount-links/1", g_scan);
+    mkdir(p, 0777);
+    unlink(victim);
+    CHECK(!symlink(victim, trap));
+    url(u, sizeof(u), "f", "bundle.zip");
+    CHECK(!add(u, msg, sizeof(msg)));
+    CHECK(!wait_idle(60));
+    struct stat vst;
+    CHECK(lstat(victim, &vst) != 0);
+    CHECK(has_game("bundle", 1));
+    CHECK(work_gone());
+    reset_scan();
+
     printf("== a RAR in %d volumes, pasted out of order, through redirects\n", g_nvol);
     text[0] = 0;
     for (int k = g_nvol; k >= 1; k--) {
@@ -734,6 +985,9 @@ int main(int argc, char **argv) {
         http_resp_t r;
         CHECK(!http_request(&q, &r, err, sizeof(err)) && r.status == 403);
         http_resp_free(&r);
+        /* the same bytes in the body are not the panel's header either */
+        static const char smuggle[] = "POST /claim HTTP/1.1\r\nHost: relay\r\nContent-Length: 15\r\n\r\n\r\nX-Lodestar: 1";
+        CHECK(relay_raw_status(smuggle, sizeof(smuggle) - 1) == 403);
         g_slow_us = 0;
         g_links_threads = 4;
     }
@@ -1024,6 +1278,17 @@ int main(int argc, char **argv) {
     jv_index(jobs, 0, &j0);
     CHECK(!links_cancel((int)jv_get_int(j0, "id", 0), msg, sizeof(msg)));
     g_free = UINT64_MAX / 4;
+
+    printf("== a size that would overflow the space arithmetic\n");
+    reset_scan();
+    url(u, sizeof(u), "f", "huge.rar");
+    CHECK(!add(u, msg, sizeof(msg)));
+    CHECK(!wait_idle(60));
+    job_field(0, "error", err, sizeof(err));
+    CHECK(strstr(err, "not enough space") != NULL);
+    jv_get(jv_of(g_status, strlen(g_status)), "jobs", &jobs);
+    jv_index(jobs, 0, &j0);
+    CHECK(!links_cancel((int)jv_get_int(j0, "id", 0), msg, sizeof(msg)));
 
     printf("== a download cancelled while it runs\n");
     reset_scan();

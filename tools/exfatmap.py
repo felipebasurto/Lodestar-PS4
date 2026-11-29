@@ -633,6 +633,14 @@ class ExFatVolume:
         tid = cid[7:16] if len(cid) >= 16 else ""
         label = cid[20:] if len(cid) >= 20 else ""
         declared = struct.unpack_from(">Q", hdr, 0x430)[0]
+        if declared == 0 and hdr[0x77] == 0x1C:
+            pfs_off = struct.unpack_from(">Q", hdr, 0x410)[0]
+            pfs_size = struct.unpack_from(">Q", hdr, 0x418)[0]
+            if pfs_off == 0 and pfs_size == 0:
+                body_off = struct.unpack_from(">Q", hdr, 0x20)[0]
+                body_size = struct.unpack_from(">Q", hdr, 0x28)[0]
+                if body_off >= 0x2000 and body_size > 0 and body_size <= (1 << 64) - 1 - body_off:
+                    declared = body_off + body_size
         return {
             "valid_magic": True,
             "content_id": cid,

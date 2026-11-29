@@ -32,8 +32,9 @@ typedef struct {
     enum action holding;
     int held, wheel, wheel_at;
     int links_ready, links_configured, dest_ready, dest, link_writing, waiting;
-    int loading_library, loading_links, loading_config, loading_destinations;
-    uint32_t catalog_gen, art_gen, links_gen, config_gen, dests_gen;
+    int loading_library, loading_links, loading_config, loading_destinations, loading_log;
+    int log_ready, log_scroll, log_lines;
+    uint32_t catalog_gen, art_gen, links_gen, config_gen, dests_gen, log_gen;
     char focused_id[10];
     char query[256];
     char feedback[384];
@@ -49,7 +50,7 @@ typedef struct {
 
 typedef struct {
     uint32_t *shadow;
-    uint32_t *wheel_bg[WHEEL_ITEMS];
+    uint32_t *wheel_base;
     damage_set dirty[2];
     view_snapshot prev;
     render_stats stats;

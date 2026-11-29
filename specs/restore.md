@@ -56,6 +56,15 @@ Restore removes generated metadata/holds, but game folders and add-on folders ar
 only when empty. Foreign files left in those folders prevent removal and are never deleted.
 Check: read. Source: AI-WORKFLOW.md rule 2.
 
+
+### REST-7: origin and restored records are durable complete lines
+`origin.txt` and `restored.txt` are recovery evidence. Appends must survive short writes and `EINTR`,
+and write/`fsync`/`close` failures must propagate instead of reporting success. Readers trust only complete
+newline-terminated lines: a torn final line left by a crash or power cut is ignored, never restoration or
+suppression evidence.
+Check: test (data-loss ordering and crash durability). Test: `test/unit.c` › `test_origin`.
+Source: restore evidence durability audit 2026-11-29.
+
 ## Non-goals
 
 - Restoring system-installed titles by uninstalling the internal copy.

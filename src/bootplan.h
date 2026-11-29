@@ -44,6 +44,41 @@ static inline int boot_launch_user(int fg_rc, int32_t fg_user, uint32_t *out_use
     return 1;
 }
 
+/* Parses a /user/home/<hex> directory name into a real PS4 profile ID (> 0xFF, <= 0x7FFFFFFF)
+ * for BGFT installs when UserService fails to initialize in a borrowed daemon process (P4N-28). */
+/* The /user/home profile fallback is only for the documented borrowed-process EPERM
+ * initialization failure (P4N-28), never for every foreground-user query failure. */
+static inline int boot_bgft_home_fallback_ok(int user_service_init_rc) {
+    return (uint32_t)user_service_init_rc == 0x80020001u;
+}
+
+static inline int boot_home_profile_id(const char *name, uint32_t *out_user) {
+    if (!name || !name[0])
+        return 0;
+    uint64_t v = 0;
+    int len = 0;
+    for (; name[len]; len++) {
+        char c = name[len];
+        unsigned d;
+        if (c >= '0' && c <= '9')
+            d = (unsigned)(c - '0');
+        else if (c >= 'a' && c <= 'f')
+            d = (unsigned)(c - 'a' + 10);
+        else if (c >= 'A' && c <= 'F')
+            d = (unsigned)(c - 'A' + 10);
+        else
+            return 0;
+        if (len >= 8)
+            return 0;
+        v = (v << 4) | d;
+    }
+    if (v <= 0xFFu || v > 0x7FFFFFFFu)
+        return 0;
+    if (out_user)
+        *out_user = (uint32_t)v;
+    return 1;
+}
+
 typedef struct {
     int mark_done;
     int set_opened;

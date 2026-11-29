@@ -188,8 +188,12 @@ static int may_write(int fd, const char *req) {
         return 0;
     struct sockaddr_storage ss;
     socklen_t sl = sizeof(ss);
-    if (getpeername(fd, (struct sockaddr *)&ss, &sl) || ss.ss_family != AF_INET)
+    if (getpeername(fd, (struct sockaddr *)&ss, &sl))
+        return 0; /* an unknown peer is never a local one */
+    if (ss.ss_family == AF_UNIX)
         return 1; /* a local socket (the host tests) */
+    if (ss.ss_family != AF_INET)
+        return 0;
     uint32_t a = ntohl(((struct sockaddr_in *)&ss)->sin_addr.s_addr);
     return web_net_ok(a);
 }
@@ -1207,7 +1211,7 @@ static void web_dispatch(int fd, web_req_t *r, int slot) {
         json_msg(fd, 1, "closing");
         app_panel_close();
     } else if (post && !strcmp(path, "/api/stop")) {
-        json_msg(fd, 1, "Lodestar is stopping");
+        json_msg(fd, 1, TR("Lodestar is stopping", "Deteniendo Lodestar"));
         app_stop();
     } else {
         reply(fd, "404 Not Found", "text/plain", "not found\n", 10);

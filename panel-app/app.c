@@ -28,6 +28,8 @@ const char *panel_task_name(enum panel_task kind) {
     case TASK_DESTS: return "dests";
     case TASK_ENQUEUE: return "enqueue";
     case TASK_ADDR: return "addr";
+    case TASK_LOG: return "log";
+    case TASK_STOP: return "stop";
     default: return "unknown";
     }
 }
@@ -38,17 +40,18 @@ void panel_result_free(panel_result *r) {
     free(r->catalog);
     free(r->cover.pixels);
     free(r->cover.thumb64);
+    free(r->log_text);
     *r = (panel_result){0};
 }
 
 static int task_is_write(enum panel_task kind) {
-    return kind == TASK_CHANGE || kind == TASK_SAVE || kind == TASK_ENQUEUE || kind == TASK_SCAN;
+    return kind == TASK_CHANGE || kind == TASK_SAVE || kind == TASK_ENQUEUE || kind == TASK_SCAN || kind == TASK_STOP;
 }
 
 static int writing(const panel_app *app) {
-    return app->active == TASK_CHANGE || app->active == TASK_SAVE ||
+    return app->active == TASK_CHANGE || app->active == TASK_SAVE || app->active == TASK_STOP ||
            app->pending_write.kind == TASK_CHANGE || app->pending_write.kind == TASK_SAVE ||
-           app->link_writing;
+           app->pending_write.kind == TASK_STOP || app->link_writing;
 }
 
 static void queue_write(panel_app *app, panel_request req) {
@@ -171,6 +174,7 @@ static void *worker_main(void *arg) {
         if (app->plat.perform && !__atomic_load_n(&app->stop_flag, __ATOMIC_ACQUIRE))
             r = app->plat.perform(app->plat.ctx, &req, &app->stop_flag);
         r.kind = req.kind;
+        memcpy(r.path, req.path, sizeof(r.path));
 
         pthread_mutex_lock(&app->mutex);
         if (app->quit_worker) {
@@ -277,10 +281,26 @@ void panel_app_destroy(panel_app *app) {
     clear_art(app);
     free(app->catalog);
     app->catalog = NULL;
+    free(app->log_text);
+    app->log_text = NULL;
     if (app->sync_ready) {
         pthread_cond_destroy(&app->wake);
         pthread_mutex_destroy(&app->mutex);
         app->sync_ready = 0;
+    }
+}
+
+static void sync_notice_state(panel_app *app, int64_t ts, const char *text, int64_t now) {
+    if (!ts || !text || !*text)
+        return;
+    if (!app->last_notice_init) {
+        app->last_notice_init = 1;
+        app->last_notice_ts = ts;
+        return;
+    }
+    if (ts > app->last_notice_ts) {
+        app->last_notice_ts = ts;
+        say(app, text, now);
     }
 }
 
@@ -341,6 +361,7 @@ static void accept_reply(panel_app *app, int64_t now) {
             snprintf(app->db_corrupt_reason, sizeof(app->db_corrupt_reason), "%s",
                      app->catalog->db_corrupt_reason);
             sync_coexist_state(app, &app->catalog->coexist);
+            sync_notice_state(app, app->catalog->notice_ts, app->catalog->notice_text, now);
             if (app->activity.busy)
                 app->scan_seen = 1;
             app->catalog_gen++;
@@ -365,6 +386,7 @@ static void accept_reply(panel_app *app, int64_t now) {
             app->db_corrupt = r.db_corrupt;
             snprintf(app->db_corrupt_reason, sizeof(app->db_corrupt_reason), "%s", r.db_corrupt_reason);
             sync_coexist_state(app, &r.coexist);
+            sync_notice_state(app, r.notice_ts, r.notice_text, now);
         } else {
             app->online = 0;
             memset(&app->activity, 0, sizeof(app->activity));
@@ -441,6 +463,22 @@ static void accept_reply(panel_app *app, int64_t now) {
         else
             app->local_url[0] = 0;
         break;
+    case TASK_LOG:
+        app->log_ready = r.ok;
+        free(app->log_text);
+        app->log_text = r.ok ? r.log_text : NULL;
+        if (r.ok)
+            r.log_text = NULL;
+        app->log_lines = 0;
+        if (app->log_text && *app->log_text) {
+            app->log_lines = 1;
+            for (const char *p = app->log_text; *p; p++)
+                if (*p == '\n' && p[1])
+                    app->log_lines++;
+        }
+        app->log_scroll = app->log_lines > LOG_VISIBLE_LINES ? app->log_lines - LOG_VISIBLE_LINES : 0;
+        app->log_gen++;
+        break;
     case TASK_SCAN:
         if (r.ok) {
             app->scan_seen = 0;
@@ -457,7 +495,18 @@ static void accept_reply(panel_app *app, int64_t now) {
     case TASK_CHANGE:
         if (r.ok) {
             app->page = LIBRARY;
-            queue_read(app, (panel_request){.kind = TASK_LOAD});
+            app->scan_seen = 0;
+            app->scan_until = now + 15000;
+            app->refresh_at = now + 1000;
+            queue_read(app, (panel_request){.kind = TASK_LOAD, .path = "/api/games"});
+            if (!strcmp(r.path, "/api/restored/forget") &&
+                (app->config.restored_count || app->original_config.restored_count)) {
+                /* The forget succeeded, so zero is the server truth in both copies: mirroring it
+                 * in original_config too keeps this from looking like an unsaved user edit. */
+                app->config.restored_count = 0;
+                app->original_config.restored_count = 0;
+                app->config_gen++;
+            }
         }
         break;
     case TASK_SAVE:
@@ -466,8 +515,25 @@ static void accept_reply(panel_app *app, int64_t now) {
             app->config_ready = 0;
             app->coexist_prompt = 0;
             app->coexist_dismissed = 0;
+            app->scan_seen = 0;
+            app->scan_until = now + 20000;
+            app->refresh_at = now + 1000;
             app->page = LIBRARY;
             queue_read(app, (panel_request){.kind = TASK_LOAD, .path = "/api/games"});
+        }
+        break;
+    case TASK_STOP:
+        if (r.ok) {
+            app->online = 0;
+            app->config_ready = 0;
+            free(app->catalog);
+            app->catalog = NULL;
+            app->visible_count = 0;
+            app->selected = 0;
+            app->catalog_gen++;
+            memset(&app->activity, 0, sizeof(app->activity));
+            app->page = LIBRARY;
+            app->refresh_at = now + 3000;
         }
         break;
     default:
@@ -666,9 +732,52 @@ static void detail_input(panel_app *app, uint32_t buttons, int64_t now) {
     }
 }
 
-static void settings_input(panel_app *app, uint32_t buttons) {
+static void open_log_view(panel_app *app) {
+    app->log_back = app->page == LOGVIEW ? LIBRARY : app->page;
+    app->page = LOGVIEW;
+    app->held.action = NONE;
+    if (app->log)
+        applog_write(app->log, "input", "page=logview from=%d", (int)app->log_back);
+    queue_read(app, (panel_request){.kind = TASK_LOG, .path = "/api/log"});
+}
+
+static void log_input(panel_app *app, uint32_t buttons) {
+    if (buttons & PANEL_BTN_CIRCLE) {
+        app->page = app->log_back;
+        if (app->log)
+            applog_write(app->log, "input", "page=%d (from logview)", (int)app->page);
+        return;
+    }
+    if (buttons & PANEL_BTN_CROSS) {
+        queue_read(app, (panel_request){.kind = TASK_LOG, .path = "/api/log"});
+        return;
+    }
+    int max_scroll = app->log_lines > LOG_VISIBLE_LINES ? app->log_lines - LOG_VISIBLE_LINES : 0;
+    if (buttons & PANEL_BTN_UP)
+        app->log_scroll = app->log_scroll > 0 ? app->log_scroll - 1 : 0;
+    if (buttons & PANEL_BTN_DOWN)
+        app->log_scroll = app->log_scroll < max_scroll ? app->log_scroll + 1 : max_scroll;
+    if (buttons & PANEL_BTN_L1)
+        app->log_scroll = app->log_scroll > 12 ? app->log_scroll - 12 : 0;
+    if (buttons & PANEL_BTN_R1)
+        app->log_scroll = app->log_scroll + 12 < max_scroll ? app->log_scroll + 12 : max_scroll;
+}
+
+static void settings_input(panel_app *app, uint32_t buttons, int64_t now) {
     if (writing(app))
         return;
+    if (buttons & PANEL_BTN_TRIANGLE) {
+        open_log_view(app);
+        return;
+    }
+    if ((buttons & PANEL_BTN_SQUARE) && app->config_ready && app->config.restored_count > 0) {
+        if (app->log)
+            applog_write(app->log, "input", "restored_forget count=%d", app->config.restored_count);
+        /* The count is only zeroed when the forget reply succeeds (accept_reply): if the write
+         * fails the daemon still has the returned games and Square must stay offered. */
+        queue_write(app, (panel_request){.kind = TASK_CHANGE, .path = "/api/restored/forget"});
+        return;
+    }
     if (buttons & PANEL_BTN_CIRCLE) {
         app->page = LIBRARY;
         if (app->log)
@@ -681,6 +790,7 @@ static void settings_input(panel_app *app, uint32_t buttons) {
         return;
     }
     int count = setting_count(app);
+    int max_row = app->category == 2 ? count + 1 : count;
     if (app->in_sidebar) {
         if ((buttons & PANEL_BTN_UP) && app->category > 0)
             app->category--;
@@ -694,7 +804,7 @@ static void settings_input(panel_app *app, uint32_t buttons) {
     }
     if ((buttons & PANEL_BTN_UP) && app->setting_row > 0)
         app->setting_row--;
-    if ((buttons & PANEL_BTN_DOWN) && app->setting_row < count)
+    if ((buttons & PANEL_BTN_DOWN) && app->setting_row < max_row)
         app->setting_row++;
     if (buttons & PANEL_BTN_LEFT) {
         app->in_sidebar = 1;
@@ -704,6 +814,13 @@ static void settings_input(panel_app *app, uint32_t buttons) {
         if (app->setting_row == count) {
             if (buttons & PANEL_BTN_CROSS)
                 save_config(app);
+        } else if (app->category == 2 && app->setting_row == count + 1) {
+            if (buttons & PANEL_BTN_CROSS) {
+                if (app->log)
+                    applog_write(app->log, "input", "stop payload requested");
+                say(app, tr(app, "Stopping Lodestar payload…", "Deteniendo el payload de Lodestar…"), now);
+                queue_write(app, (panel_request){.kind = TASK_STOP, .path = "/api/stop"});
+            }
         } else {
             const setting *f = &fields[setting_start[app->category] + app->setting_row];
             int *v = setting_value(&app->config, f);
@@ -739,6 +856,8 @@ static void library_input(panel_app *app, uint32_t buttons, int64_t now) {
     if (!app->online) {
         if ((buttons & PANEL_BTN_CROSS) && !writing(app))
             queue_read(app, (panel_request){.kind = TASK_LOAD, .path = "/api/games"});
+        else if (buttons & PANEL_BTN_TRIANGLE)
+            open_log_view(app);
         return;
     }
     if (app->coexist_prompt) {
@@ -900,9 +1019,11 @@ static void handle_buttons(panel_app *app, uint32_t buttons, int64_t now) {
     else if (app->page == DETAIL)
         detail_input(app, buttons, now);
     else if (app->page == SETTINGS)
-        settings_input(app, buttons);
+        settings_input(app, buttons, now);
     else if (app->page == DOWNLOADS)
         downloads_input(app, buttons, now);
+    else if (app->page == LOGVIEW)
+        log_input(app, buttons);
     else if (buttons & PANEL_BTN_CIRCLE) {
         app->page = LIBRARY;
         if (app->log)
@@ -1050,14 +1171,20 @@ void panel_app_build_view(const panel_app *app, int64_t now, panel_view *out) {
     out->loading_links = app->active == TASK_LINKS;
     out->loading_config = app->active == TASK_CONFIG || app->pending_read.kind == TASK_CONFIG;
     out->loading_destinations = app->active == TASK_DESTS || app->pending_read.kind == TASK_DESTS;
+    out->loading_log = app->active == TASK_LOG || app->pending_read.kind == TASK_LOG;
     out->query = app->query;
     out->feedback = app->feedback;
     out->entered_url = app->entered_url;
     out->local_url = app->local_url;
+    out->log_text = app->log_text;
+    out->log_ready = app->log_ready;
+    out->log_scroll = app->log_scroll;
+    out->log_lines = app->log_lines;
     out->catalog_gen = app->catalog_gen;
     out->art_gen = app->art_gen;
     out->links_gen = app->links_gen;
     out->config_gen = app->config_gen;
     out->dests_gen = app->dests_gen;
+    out->log_gen = app->log_gen;
     memcpy(out->art_last_id, app->art_last_id, sizeof(out->art_last_id));
 }

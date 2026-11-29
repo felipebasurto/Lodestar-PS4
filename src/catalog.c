@@ -5,6 +5,7 @@
 #include "catalog.h"
 
 #include <dirent.h>
+#include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -618,7 +619,9 @@ void catalog_link(catalog_t *all, int n, cat_choose_fn choose, int cross) {
  * (lines saved before 0.6 have no name: add-ons among them are read again). */
 int catalog_save(const catalog_t *c, const char *path) {
     char tmp[PATH_MAX];
-    snprintf(tmp, sizeof(tmp), "%s.tmp", path);
+    int tn = snprintf(tmp, sizeof(tmp), "%s.tmp", path);
+    if (tn < 0 || (size_t)tn >= sizeof(tmp))
+        return -1;
     FILE *f = fopen(tmp, "w");
     if (!f)
         return -1;
@@ -645,13 +648,57 @@ int catalog_save(const catalog_t *c, const char *path) {
     return rc;
 }
 
-static void field(char *out, size_t n, const char *s) { snprintf(out, n, "%s", strcmp(s, "-") ? s : ""); }
+static int field(char *out, size_t n, const char *s) {
+    if (!strcmp(s, "-")) {
+        out[0] = 0;
+        return 0;
+    }
+    if (strlen(s) >= n)
+        return -1;
+    snprintf(out, n, "%s", s);
+    return 0;
+}
+
+static int parse_u64(const char *s, uint64_t *out) {
+    if (!*s)
+        return -1;
+    for (const char *p = s; *p; p++)
+        if (*p < '0' || *p > '9')
+            return -1;
+    errno = 0;
+    char *end = NULL;
+    unsigned long long v = strtoull(s, &end, 10);
+    if (errno || !end || *end)
+        return -1;
+    *out = (uint64_t)v;
+    return 0;
+}
+
+static int parse_i64(const char *s, int64_t *out) {
+    const char *p = s;
+    if (*p == '-')
+        p++;
+    if (!*p)
+        return -1;
+    for (; *p; p++)
+        if (*p < '0' || *p > '9')
+            return -1;
+    errno = 0;
+    char *end = NULL;
+    long long v = strtoll(s, &end, 10);
+    if (errno || !end || *end)
+        return -1;
+    *out = (int64_t)v;
+    return 0;
+}
 
 /* Parses one saved line into p. 0 when it is complete. */
 static int parse_line(char *line, cat_pkg_t *p) {
     char *f[8 + CAT_MAX_SERVICES + 2];
     int nf = 0;
-    for (char *s = line; nf < (int)(sizeof(f) / sizeof(f[0]));) {
+    for (char *s = line;;) {
+        if (nf == (int)(sizeof(f) / sizeof(f[0])))
+            return -1;
         f[nf++] = s;
         char *t = strchr(s, '\t');
         if (!t)
@@ -661,29 +708,39 @@ static int parse_line(char *line, cat_pkg_t *p) {
     }
     if (nf < 9)
         return -1;
-    int ns = atoi(f[7]);
-    if (ns < 0 || ns > CAT_MAX_SERVICES || (nf != 9 + ns && nf != 10 + ns))
+    uint64_t state, size, ns64;
+    int64_t mtime;
+    if (parse_u64(f[0], &state) || parse_u64(f[1], &size) || parse_i64(f[2], &mtime) || parse_u64(f[7], &ns64))
+        return -1;
+    int ns = (int)ns64;
+    if (ns64 > CAT_MAX_SERVICES || (nf != 9 + ns && nf != 10 + ns))
         return -1;
     int named = nf == 10 + ns;
     memset(p, 0, sizeof(*p));
-    p->state = atoi(f[0]);
+    p->state = (int)state;
     if (p->state != CAT_OK && p->state != CAT_BAD)
         return -1;
-    p->size = strtoull(f[1], NULL, 10);
-    p->mtime = strtoll(f[2], NULL, 10);
-    field(p->category, sizeof(p->category), f[3]);
-    field(p->title_id, sizeof(p->title_id), f[4]);
-    field(p->content_id, sizeof(p->content_id), f[5]);
-    field(p->app_ver, sizeof(p->app_ver), f[6]);
+    p->size = size;
+    p->mtime = mtime;
+    if (field(p->category, sizeof(p->category), f[3]) || field(p->title_id, sizeof(p->title_id), f[4]) ||
+        field(p->content_id, sizeof(p->content_id), f[5]) || field(p->app_ver, sizeof(p->app_ver), f[6]))
+        return -1;
+    if (p->state == CAT_OK &&
+        (!pkg_cat_is_game(p->category) && strcmp(p->category, "gp") && strcmp(p->category, "ac")))
+        return -1;
+    if (p->state == CAT_OK && (!is_game_id(p->title_id) || strlen(p->content_id) < 21))
+        return -1;
     if (strcmp(p->category, "ac")) {
-        for (int k = 0; k < ns; k++)
+        for (int k = 0; k < ns; k++) {
+            if (strlen(f[8 + k]) >= sizeof(p->services[k]))
+                return -1;
             snprintf(p->services[k], sizeof(p->services[k]), "%s", f[8 + k]);
+        }
         p->nservices = ns;
-    } else if (named) {
-        field(p->name, sizeof(p->name), f[8 + ns]);
-    }
+    } else if (named && field(p->name, sizeof(p->name), f[8 + ns]))
+        return -1;
     const char *path = f[8 + ns + named];
-    if (path[0] != '/')
+    if (path[0] != '/' || strlen(path) >= sizeof(p->path))
         return -1;
     snprintf(p->path, sizeof(p->path), "%s", path);
     if (!named && p->state == CAT_OK && !strcmp(p->category, "ac"))
