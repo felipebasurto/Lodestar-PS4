@@ -241,7 +241,7 @@ bash test/sdkcheck.sh
 | `extension/` | La extensión del navegador |
 | `specs/` | Las reglas de comportamiento, por área |
 | `test/` | Pruebas en el PC (C, Python y el panel en jsdom) |
-| `tools/` | `logcheck.py` (explica el log), `exfatmap.py` (mapa de un disco exFAT), `benchdisk` |
+| `tools/` | `logcheck.py` (explica el log), `exfatmap.py` (mapa de un disco exFAT), `benchdisk`, `rereg` (re-registra lo instalado tras reconstruir la base) |
 | `evidence/` | Mediciones hechas en consola |
 
 ---
@@ -459,7 +459,7 @@ bash test/sdkcheck.sh
 | `extension/` | The browser extension |
 | `specs/` | Behavior rules, by area |
 | `test/` | Host tests (C, Python and the panel in jsdom) |
-| `tools/` | `logcheck.py` (explains the log), `exfatmap.py` (maps an exFAT drive), `benchdisk` |
+| `tools/` | `logcheck.py` (explains the log), `exfatmap.py` (maps an exFAT drive), `benchdisk`, `rereg` (re-registers what is installed after a database rebuild) |
 | `evidence/` | Measurements taken on the console |
 
 The menus use [Barlow Condensed](https://github.com/jpt/barlow), SIL Open Font License 1.1 (`third_party/barlow/OFL.txt`). The wordmark is outlined from [Michroma](https://github.com/googlefonts/Michroma-font), under the same licence (`third_party/michroma/OFL.txt`).

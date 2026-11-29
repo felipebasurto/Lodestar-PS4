@@ -228,6 +228,7 @@ La opción de restaurar no aparece si Lodestar no movió nada (Organizar desacti
 - **No se añade ningún juego la primera vez:** faltan por guardar los ajustes.
 - **Un juego pide reinicio una y otra vez, o no arranca:** copia `/data/lodestar/log.txt` por FTP y ejecuta `python3 tools/logcheck.py log.txt`, que lo explica en lenguaje llano.
 - **Tienes también PS4Mount:** detenlo antes de cargar Lodestar; no pueden funcionar a la vez.
+- **Juegos desaparecidos tras reconstruir la base de datos:** sus archivos suelen seguir en `/user/app`; `tools/rereg` (ver su README) re-registra lo que sigue instalado, igual que los tiles de homebrew.
 
 Para informar de un problema, abre una [issue](https://github.com/felipebasurto/Lodestar-PS4/issues) con el firmware, la versión y las líneas del log (revisa que no lleven datos personales).
 

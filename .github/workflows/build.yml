@@ -85,6 +85,9 @@ jobs:
       - name: Build
         run: PS4_PAYLOAD_SDK="$HOME/ps4-payload-sdk" bash build.sh
 
+      - name: rereg recovery payload
+        run: make -C tools/rereg PS4_PAYLOAD_SDK="$HOME/ps4-payload-sdk"
+
       - name: Panel app pkg
         run: |
           OO_PS4_TOOLCHAIN=~/openorbis/OpenOrbis/PS4Toolchain CC=clang-18 LD=ld.lld-18 \

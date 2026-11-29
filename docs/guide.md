@@ -224,6 +224,7 @@ Restore is not offered when Lodestar moved nothing (Organize off).
 - **No game is added the first time:** the settings have not been saved yet.
 - **A game keeps asking for a restart, or does not start:** copy `/data/lodestar/log.txt` over FTP and run `python3 tools/logcheck.py log.txt --lang en`, which explains it in plain words.
 - **You also have PS4Mount:** stop it before loading Lodestar; they cannot run together.
+- **Games vanished after the system rebuilt its database:** their files are usually still in `/user/app`; `tools/rereg` (see its README) re-registers what is still installed, and so do the homebrew tiles.
 
 To report a problem, open an [issue](https://github.com/felipebasurto/Lodestar-PS4/issues) with the firmware, the version and the log lines (check that they carry nothing personal).
 
