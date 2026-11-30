@@ -612,7 +612,7 @@ const setting fields[SETTINGS_COUNT] = {
     SET(autorun, "Start with GoldHEN", "Arrancar con GoldHEN",
         "Start Lodestar when GoldHEN loads on this console.", "Inicia Lodestar cuando esta consola carga GoldHEN.", 0, 1),
     SET(klog, "Read console events", "Leer eventos de consola",
-        "Keep this on to mount games safely.", "Déjalo activado para montar juegos con seguridad.", 0, 1),
+        "If off, no games are mounted.", "Si lo desactivas, no se monta ningún juego.", 0, 1),
 };
 #undef SET
 #undef FIELD

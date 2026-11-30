@@ -32,7 +32,9 @@ Check: read (the state machine remains in `main.c` pending console validation). 
 The classifier recognizes the two PS4 delete flows: home-screen Options > Delete and Settings > Storage.
 Menus/confirmation/deletion scenes keep it open; only an observed unrelated scene closes it. A timer
 or uninstall result cannot close it. The mount and registration admission checks must also apply after
-processing events inside an already-running scan. A malformed focus transition suspends mounting
+processing events inside an already-running scan: before each game mount and each registration step,
+every console event already delivered is read, and a reader too far behind to be caught up admits
+nothing. A step refused for this reason is not reported or counted as a failure. A malformed focus transition suspends mounting
 until a complete, unrelated transition arrives. Unconfirmed PS5-only names are
 legacy compatibility inputs, not evidence of PS4 support.
 Check: test (keep bars 2 and 5: data loss and past regressions). Tests: `test/unit.c` › `test_delete_scene` and `test/delete_integration_test.py`.
@@ -108,7 +110,9 @@ insufficient. Disabled, disconnected or unsynchronized readers and open delete s
 and registration. Detach owned game targets when protection is needed, including targets left by a
 previous daemon run. Use the ownership checks in MNT-1 and MNT-3. Shutdown detaches owned targets
 before giving up the reader. Log unresolved detaches and keep admission closed until they can be
-rechecked. A game whose deletion is pending remains blocked after an unrelated scene.
+rechecked. A game whose deletion is pending remains blocked after an unrelated scene. When the reader
+is enabled and cannot be opened ten times in a row, one popup per daemon run says that no games are
+mounted and what to do.
 Check: test (ordering and data loss). Tests: `test/unit.c` and `test/delete_integration_test.py`.
 Source: audit findings 01 and 05.
 

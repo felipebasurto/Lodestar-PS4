@@ -9,6 +9,8 @@ Lodestar (PS4Mount PS4 before 2.0.0) began as a PS4-only port of [PS4Mount](http
 - Installing an add-on no longer makes its game be added a second time, nor asks for another restart.
 - Far fewer console popups: one when Lodestar is ready and one with the outcome when games are added. The rest is in the panel and the log.
 - License-only add-ons (season passes, unlocks) that the console had installed are no longer reported as failed: Lodestar now checks the license the system writes, not a copy that never appears. The refused list is now `dlc-refused.txt`, so the ones rc.7 gave up on are tried again. Installed does not promise that a game unlocks anything with that license.
+- Opening the delete screen while Lodestar is in the middle of a scan now stops the next mount or registration step: pending console events are read first. A step stopped this way is not reported as a failure.
+- If console events cannot be read, Lodestar says that no games are mounted and what to do.
 
 **Español**
 
@@ -17,6 +19,8 @@ Lodestar (PS4Mount PS4 before 2.0.0) began as a PS4-only port of [PS4Mount](http
 - Instalar un DLC ya no hace que su juego se añada otra vez ni que se pida un segundo reinicio.
 - Muchas menos notificaciones en la consola: una al estar listo y otra con el resultado al añadir juegos. El resto está en el panel y en el registro.
 - Los DLC de solo licencia (pases de temporada, desbloqueos) que la consola ya había instalado dejan de darse por fallidos: Lodestar comprueba ahora la licencia que escribe el sistema, no una copia que nunca aparece. La lista de DLC rechazados pasa a ser `dlc-refused.txt`, así que los que rc.7 dio por perdidos se prueban otra vez. Que queden instalados no garantiza que el juego desbloquee algo con esa licencia.
+- Abrir la pantalla de borrado mientras Lodestar está a mitad de una búsqueda detiene ya el siguiente montaje o paso de registro: antes se leen los eventos pendientes de la consola. Un paso detenido así no se cuenta como fallo.
+- Si no se pueden leer los eventos de la consola, Lodestar avisa de que no se monta ningún juego y de qué hacer.
 
 ## 3.1.0-rc.7
 

@@ -2694,6 +2694,8 @@ static int orphaned_uninstall_found(void) {
     return held;
 }
 
+static int game_mounts_admit(void);
+
 static int game_mounts_allowed(void) {
     return delete_mount_allowed(g_cfg.klog, g_klog >= 0 && g_live, g_safe_scene,
                                 g_deleting, g_mounts_protected);
@@ -3215,6 +3217,10 @@ static int addcont_installed(const char *dtid) {
     return used;
 }
 
+static int admitted_mount(const char *hold, const char *target) {
+    return game_mounts_admit() ? mount_dir(hold, target) : -1;
+}
+
 /* /user/app/<TID> always, /user/patch/<TID> only with an update and
  * /user/addcont/<ADD-ON TID> for each add-on title. */
 static int mount_paths(const char *tid, int has_patch, const char (*dtids)[10], int ndtids) {
@@ -3223,12 +3229,12 @@ static int mount_paths(const char *tid, int has_patch, const char (*dtids)[10], 
     char target[64], hold[PATH_MAX];
     snprintf(target, sizeof(target), "/user/app/%s", tid);
     hold_path(hold, sizeof(hold), "app", tid);
-    if (mount_dir(hold, target))
+    if (admitted_mount(hold, target))
         return -1;
     snprintf(target, sizeof(target), "/user/patch/%s", tid);
     hold_path(hold, sizeof(hold), "patch", tid);
     if (has_patch) {
-        if (mount_dir(hold, target))
+        if (admitted_mount(hold, target))
             return -1;
     } else if (detach_target_routine(target, hold, 1)) {
         return -1;
@@ -3242,7 +3248,7 @@ static int mount_paths(const char *tid, int has_patch, const char (*dtids)[10], 
         }
         snprintf(target, sizeof(target), "/user/addcont/%s", dtids[i]);
         hold_path(hold, sizeof(hold), "addcont", dtids[i]);
-        if (mount_dir(hold, target))
+        if (admitted_mount(hold, target))
             return -1;
     }
     return 0;
@@ -3514,7 +3520,7 @@ static void *install_thread(void *arg) {
 
 /* Registers the titles of tids that are not registered yet. */
 static int install_all_start(char (*tids)[10], int n) {
-    if (!game_mounts_allowed() || g_reg_mode == REG_NONE)
+    if (!game_mounts_admit() || g_reg_mode == REG_NONE)
         return -1; /* never where it corrupts the database */
     if (__atomic_load_n(&g_install_busy, __ATOMIC_ACQUIRE)) {
         printf("[reg] registration still running from an earlier call\n");
@@ -3711,13 +3717,13 @@ static int mask_user_app(char (*tids)[10], int n) {
                 return 0;
             snprintf(new_tids[nn++], 10, "%s", tids[i]);
         }
-    if (!nn || nullfs_mount(STAGE_DIR, "/user/app"))
+    if (!nn || !game_mounts_admit() || nullfs_mount(STAGE_DIR, "/user/app"))
         return 0;
     for (int i = 0; i < nn; i++) {
         char hold[PATH_MAX], target[64];
         hold_path(hold, sizeof(hold), "app", new_tids[i]);
         snprintf(target, sizeof(target), "/user/app/%s", new_tids[i]);
-        if (nullfs_mount(hold, target)) {
+        if (!game_mounts_admit() || nullfs_mount(hold, target)) {
             unmask_user_app(new_tids, i);
             return 0;
         }
@@ -3828,7 +3834,7 @@ static int install_all(char (*tids)[10], int n) {
  * is tried again later. */
 static int register_finish(title_src_t *t) {
     const char *tid = t->app.title_id;
-    if (!game_mounts_allowed() || delete_pending_is(tid) || panel_uninstall_held(tid))
+    if (!game_mounts_admit() || delete_pending_is(tid) || panel_uninstall_held(tid))
         return -1;
     if (!db_confirms_registered(tid)) {
         printf("[reg] %s: not registered by the system\n", tid);
@@ -4829,6 +4835,8 @@ static void scan_root(const char *root, int fresh, int reconnected, int more_roo
             runtime_publish(t->tid, 0);
         }
         if (mount_info(info)) {
+            if (!game_mounts_admit())
+                break; /* DEL-3: refused, not failed */
             if (!m || !m->mount_warned)
                 notify_kind(NOTIFY_WARN, TR("Could not mount %s (%s). It is tried again on the next scan",
                                            "No se pudo montar %s (%s). Se vuelve a intentar en la próxima búsqueda"), info->name, t->tid);
@@ -4959,7 +4967,9 @@ static void scan_root(const char *root, int fresh, int reconnected, int more_roo
                               t->has_patch ? TR(" with update", " con actualización") : "", extra, t->tid);
             }
             if (src_open(&src, root, t->tid, &g_cfg) || register_prepare(&src)) {
-                if (retry_failed(t->tid))
+                if (!game_mounts_admit())
+                    aborted = 1; /* DEL-3: refused, not failed */
+                else if (retry_failed(t->tid))
                     notify_kind(NOTIFY_WARN, TR("Failed to add %s (%s), it is tried again every few minutes",
                                                 "No se pudo añadir %s (%s), se vuelve a intentar cada pocos minutos"),
                                 t->name, t->tid);
@@ -4969,6 +4979,8 @@ static void scan_root(const char *root, int fresh, int reconnected, int more_roo
             }
             if (src.app.fd > 0)
                 src_close(&src);
+            if (aborted)
+                break;
         }
         if (aborted || !game_mounts_allowed() || dbguard_halt_active()) {
             aborted = 1;
@@ -4980,7 +4992,7 @@ static void scan_root(const char *root, int fresh, int reconnected, int more_roo
         int inst_rc = install_all(ids, np);
         if (inst_rc != 0) {
             aborted = 1;
-            if (pilot_mode && game_mounts_allowed())
+            if (pilot_mode && game_mounts_admit())
                 breaker_after_pilot(&g_breaker, dbguard_halt_active(), 0, !user_app_masked(), pending - 1);
             printf("[reg] batch aborted cleanly after install_all failure (db_corrupt=%d, masked=%d)\n",
                    dbguard_halt_active(), user_app_masked());
@@ -5010,6 +5022,11 @@ static void scan_root(const char *root, int fresh, int reconnected, int more_roo
                 continue;
             }
             if (register_finish(&src)) {
+                if (!game_mounts_admit()) { /* DEL-3: refused, not failed */
+                    aborted = 1;
+                    src_close(&src);
+                    break;
+                }
                 int first = retry_failed(t->tid);
                 if (!first && src.has_patch) {
                     /* twice without the system taking it: the update is what it turns down
@@ -8578,6 +8595,74 @@ static void klog_reader_lost(void) {
     printf("[klog] reader stopped; game mounts held until a live safe scene\n");
 }
 
+/* The console's event reader. A line may span two reads. */
+static char g_klog_line[4096];
+static size_t g_klog_ll;
+static int g_klog_overflow, g_klog_reading;
+static uint64_t g_klog_last_read;
+
+/* Reads once from a readable reader and follows the complete lines. */
+static void klog_read_chunk(void) {
+    static char buf[16384];
+    ssize_t n = read(g_klog, buf, sizeof(buf));
+    if (n <= 0) {
+        if (n < 0 && errno == EINTR)
+            return;
+        klog_reader_lost();
+        return;
+    }
+    g_klog_last_read = mono_ms();
+    g_klog_reading++;
+    for (ssize_t i = 0; i < n; i++) {
+        if (buf[i] != '\n') {
+            if (g_klog_ll < sizeof(g_klog_line) - 1)
+                g_klog_line[g_klog_ll++] = buf[i];
+            else
+                g_klog_overflow = 1;
+            continue;
+        }
+        g_klog_line[g_klog_ll] = 0;
+        g_klog_ll = 0;
+        if (dbguard_observe_klog(&g_dbguard, g_klog_line))
+            dbguard_halt_active();
+        if (g_live && g_cfg.klog) {
+            if (g_klog_overflow)
+                invalidate_delete_scene();
+            else
+                handle_klog_line(g_klog_line);
+        }
+        g_klog_overflow = 0;
+    }
+    g_klog_reading--;
+}
+
+/* DEL-3: admission for a mount or a registration step. A long step leaves events unread, so
+ * they are all read first; a delete screen opened meanwhile then refuses the step. */
+#define KLOG_CATCHUP_READS 64
+static int game_mounts_admit(void) {
+    if (g_klog_reading)
+        return 0; /* inside an event: the ones behind it cannot be read yet */
+    for (int reads = 0; g_cfg.klog && g_klog >= 0 && g_live; reads++) {
+        struct timeval none = {0, 0};
+        fd_set fs;
+        FD_ZERO(&fs);
+        FD_SET(g_klog, &fs);
+        int ready = select(g_klog + 1, &fs, NULL, NULL, &none);
+        if (!ready)
+            break;
+        if (ready < 0) {
+            if (errno == EINTR)
+                continue;
+            klog_reader_lost();
+            break;
+        }
+        if (reads == KLOG_CATCHUP_READS)
+            return 0; /* still behind: what comes next is unknown */
+        klog_read_chunk();
+    }
+    return game_mounts_allowed();
+}
+
 /* Rest mode would cut a download (and close the payload's sockets): while one runs,
  * the system is told every few seconds that the console is in use, as when a pad is
  * pressed. Once it ends the usual rest settings apply again. */
@@ -8597,10 +8682,7 @@ static void keep_awake(void) {
 
 /* Serves the panel and handles klog lines for up to ms milliseconds. */
 static void pump_events(int ms) {
-    static char buf[16384], line[4096];
-    static size_t ll;
-    static int overflow;
-    static uint64_t last_read, next_connect;
+    static uint64_t next_connect;
     struct timespec end;
     clock_gettime(CLOCK_MONOTONIC, &end);
     end.tv_sec += ms / 1000;
@@ -8615,9 +8697,18 @@ static void pump_events(int ms) {
         if (g_cfg.klog && g_klog < 0 && mono_ms() >= next_connect) {
             g_klog = klog_connect();
             next_connect = mono_ms() + 1000;
-            last_read = mono_ms();
-            ll = 0;
-            overflow = 0;
+            g_klog_last_read = mono_ms();
+            g_klog_ll = 0;
+            g_klog_overflow = 0;
+            static int unopened; /* attempts in a row, one a second */
+            unopened = g_klog >= 0 ? 0 : unopened < 11 ? unopened + 1 : unopened;
+            static int unreadable_said;
+            if (unopened == 10 && !unreadable_said) { /* DEL-9 */
+                unreadable_said = 1;
+                notify_kind(NOTIFY_WARN, "%s",
+                            TR("Console events cannot be read, so no games are mounted. Restart the console and load Lodestar again.",
+                               "No se pueden leer los eventos de la consola, así que no se monta ningún juego. Reinicia la consola y vuelve a cargar Lodestar."));
+            }
         }
         struct timespec now;
         clock_gettime(CLOCK_MONOTONIC, &now);
@@ -8650,10 +8741,10 @@ static void pump_events(int ms) {
             return;
         }
         int ready = select(maxfd + 1, &fs, NULL, NULL, &tv);
-        if (ready == 0 && !g_live && g_klog >= 0 && mono_ms() - last_read >= 100) {
+        if (ready == 0 && !g_live && g_klog >= 0 && mono_ms() - g_klog_last_read >= 100) {
             g_live = 1;
-            overflow |= ll != 0; /* discard a record that began during replay */
-            ll = 0;
+            g_klog_overflow |= g_klog_ll != 0; /* discard a record that began during replay */
+            g_klog_ll = 0;
             printf("[klog] backlog done, following live\n");
         }
         if (ready < 0 && errno != EINTR) {
@@ -8663,36 +8754,8 @@ static void pump_events(int ms) {
         }
         if (ready <= 0)
             continue;
-        if (g_klog >= 0 && FD_ISSET(g_klog, &fs)) {
-            ssize_t n = read(g_klog, buf, sizeof(buf));
-            if (n <= 0) {
-                if (n < 0 && errno == EINTR)
-                    continue;
-                klog_reader_lost();
-                continue;
-            }
-            last_read = mono_ms();
-            for (ssize_t i = 0; i < n; i++) {
-                if (buf[i] != '\n') {
-                    if (ll < sizeof(line) - 1)
-                        line[ll++] = buf[i];
-                    else
-                        overflow = 1;
-                    continue;
-                }
-                line[ll] = 0;
-                ll = 0;
-                if (dbguard_observe_klog(&g_dbguard, line))
-                    dbguard_halt_active();
-                if (g_live && g_cfg.klog) {
-                    if (overflow)
-                        invalidate_delete_scene();
-                    else
-                        handle_klog_line(line);
-                }
-                overflow = 0;
-            }
-        }
+        if (g_klog >= 0 && FD_ISSET(g_klog, &fs))
+            klog_read_chunk();
         if (owner_wake >= 0 && FD_ISSET(owner_wake, &fs))
             web_owner_pump();
         if (g_web >= 0 && FD_ISSET(g_web, &fs))

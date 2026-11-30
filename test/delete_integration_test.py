@@ -31,7 +31,6 @@ class DeleteIntegration(unittest.TestCase):
     def test_maintenance_checks_after_events(self):
         scan = function("scan_root")
         self.assertRegex(scan, r"pump_now\(\);\s*if \(!game_mounts_allowed\(\)\)")
-        self.assertIn("!game_mounts_allowed()", function("mount_paths"))
         self.assertIn("!game_mounts_allowed()", function("install_all"))
 
     def test_uninstall_timeout_keeps_mount_suppressed(self):
@@ -156,6 +155,112 @@ int main(void) {
     assert(!game_mounts_allowed());
     enabled = 0;
     assert(!game_mounts_allowed());
+}
+""")
+
+    def test_events_pending_in_the_reader_refuse_the_mount(self):
+        """DEL-3/DEL-9: a delete screen that opened during a long step, still unread, mounts nothing."""
+        run_payload_harness(r"""
+#include <assert.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <limits.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include <sys/select.h>
+#include <unistd.h>
+#include "delete.h"
+#define SCAN_TRIG_ROUTINE 0
+#define DLC_EXTERNAL 0
+#define KLOG_CATCHUP_READS 64
+#define NOTIFY_WARN 0
+static struct { int klog, dlc_mode; } g_cfg = {1, DLC_EXTERNAL};
+static int g_klog = -1, g_live, g_deleting, g_safe_scene, g_mounts_protected, g_dbguard;
+static char g_klog_line[4096];
+static size_t g_klog_ll;
+static int g_klog_overflow, g_klog_reading;
+static uint64_t g_klog_last_read, clock_ms;
+static uint64_t mono_ms(void) { return clock_ms; }
+static int dbguard_observe_klog(int *g, const char *line) { (void)g; (void)line; return 0; }
+static int dbguard_halt_active(void) { return 0; }
+static void protect_game_mounts(void) { g_mounts_protected = 1; }
+static void scan_request_why(int hard, int why) { (void)hard; (void)why; }
+static void apply_live_delete_scene(const char *to);
+static void handle_klog_line(const char *line) {
+    const char *to = strstr(line, "] -> [");
+    if (to)
+        apply_live_delete_scene(to + 6);
+}
+static int delete_pending_is(const char *t) { (void)t; return 0; }
+static int panel_uninstall_held(const char *t) { (void)t; return 0; }
+static int panel_addcont_held(const char *t) { (void)t; return 0; }
+static int addcont_installed(const char *t) { (void)t; return 0; }
+static void hold_path(char *out, size_t n, const char *kind, const char *tid) { snprintf(out, n, "%s/%s", kind, tid); }
+static int detach_target_routine(const char *t, const char *h, int f) { (void)t; (void)h; (void)f; return 0; }
+static int mounts, reader_end = -1;
+static const char *during_first_mount;
+static void console(const char *line) { assert(write(reader_end, line, strlen(line)) == (ssize_t)strlen(line)); }
+static int mount_dir(const char *dir, const char *target) {
+    (void)dir; (void)target;
+    if (++mounts == 1 && during_first_mount)
+        console(during_first_mount);
+    return 0;
+}
+static int game_mounts_admit(void);
+""", ("game_mounts_allowed", "end_delete_window", "start_delete_window", "invalidate_delete_scene",
+      "apply_live_delete_scene", "klog_reader_lost", "klog_read_chunk", "game_mounts_admit",
+      "admitted_mount", "mount_paths"), r"""
+#define HOME "OnFocusActiveSceneChanged [A : B] -> [Home : Parent_Home]\n"
+#define DELETE "OnFocusActiveSceneChanged [A : B] -> [ConfirmContentDeleteScene : C]\n"
+#define DIALOG "OnFocusActiveSceneChanged [A : B] -> [Noname : Dialog]\n"
+static const char dlc[1][10] = {"CUSA00002"};
+/* what the daemon's own loop does with an event while mounts are paused */
+static void klog_read_chunk(void);
+static void loop_reads(const char *line) { console(line); klog_read_chunk(); }
+static int mount_game(void) { mounts = 0; return mount_paths("CUSA00001", 1, dlc, 1); }
+int main(void) {
+    int fd[2];
+    assert(!pipe(fd));
+    reader_end = fd[1];
+    /* startup with the reader unreachable, then turned off: nothing is mounted */
+    g_mounts_protected = 1;
+    assert(mount_game() && !mounts);
+    g_klog = fd[0];
+    g_live = 1;
+    g_cfg.klog = 0;
+    assert(mount_game() && !mounts);
+    g_cfg.klog = 1;
+    assert(mount_game() && !mounts); /* no safe scene seen yet */
+    loop_reads(HOME);
+    assert(!mount_game() && mounts == 3);
+
+    /* the delete screen opened during an earlier step and nobody has read it */
+    console(DELETE);
+    assert(mount_game() && !mounts && g_deleting);
+    /* a long stay on it: hours and many dialogs later, still nothing */
+    for (int hour = 0; hour < 48; hour++) {
+        clock_ms += 3600000;
+        console(DIALOG);
+        assert(mount_game() && !mounts && g_deleting);
+    }
+    loop_reads(HOME);
+    assert(!mount_game() && mounts == 3);
+
+    /* it opens between one mount of a game and the next */
+    during_first_mount = DELETE;
+    assert(mount_game() && mounts == 1 && g_deleting);
+    during_first_mount = NULL;
+    loop_reads(HOME);
+    assert(!mount_game());
+
+    /* a reader that cannot be caught up admits nothing */
+    FILE *flood = fopen("flood", "w+");
+    assert(flood);
+    for (int i = 0; i < 200000; i++)
+        fputs("noise noise\n", flood);
+    assert(!fflush(flood) && !fseek(flood, 0, SEEK_SET));
+    g_klog = fileno(flood);
+    assert(mount_game() && !mounts);
 }
 """)
 
@@ -287,7 +392,7 @@ int main(void) {
     def test_event_loss_and_shutdown_take_mounts_away(self):
         pump = function("pump_events")
         self.assertIn("!g_cfg.klog", pump)
-        self.assertRegex(pump, r"if \(n <= 0\) \{[^{}]*klog_reader_lost\(\);")
+        self.assertRegex(function("klog_read_chunk"), r"if \(n <= 0\) \{[^}]*klog_reader_lost\(\);")
         self.assertIn("protect_game_mounts()", function("klog_reader_lost"))
         self.assertIn("protect_game_mounts()", function("shutdown_daemon"))
 
