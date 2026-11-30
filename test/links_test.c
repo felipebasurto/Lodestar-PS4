@@ -449,7 +449,7 @@ static void start_server(void) {
 
 /* --- PS4Mount's side --- */
 
-static char g_scan[512], g_state[512];
+static char g_scan[512], g_state[512], g_replaced_output[512];
 static uint64_t g_free = UINT64_MAX / 4;
 static int g_arrived, g_notes;
 static char g_arrived_dir[1024], g_last_note[600], g_note_log[65536];
@@ -469,6 +469,16 @@ static uint64_t h_free(const char *dir) {
 }
 
 static int h_check(const char *path, uint64_t size, char *problem, size_t n) {
+    if (g_replaced_output[0] && strstr(path, "/out/game.pkg")) {
+        char out[1024], old[1030];
+        const char *base = strrchr(path, '/');
+        snprintf(out, sizeof(out), "%.*s", (int)(base - path), path);
+        snprintf(old, sizeof(old), "%s.saved", out);
+        if (rename(out, old) || symlink(g_replaced_output, out))
+            abort();
+        snprintf(problem, n, "output changed during extraction");
+        return -1;
+    }
     pkg_check_t c;
     if (pkg_check(path, 0, &c)) {
         snprintf(problem, n, "not a PS4 pkg");
@@ -899,6 +909,55 @@ int main(int argc, char **argv) {
     CHECK(work_gone());
     reset_scan();
 
+    printf("== download cleanup refuses linked work directories\n");
+    char outside[] = "/tmp/lodestar-links-outside-XXXXXX";
+    CHECK(mkdtemp(outside) != NULL);
+    for (int level = 0; level < 3; level++) {
+        const int id = level + 2; /* job 1 was the part-file case above */
+        char hidden[1200], job[1200], external_job[1200];
+        snprintf(hidden, sizeof(hidden), "%s/.ps4mount-links", g_scan);
+        snprintf(job, sizeof(job), "%s/.ps4mount-links/%d", g_scan, id);
+        snprintf(external_job, sizeof(external_job), "%s/%d", outside, id);
+        if (level == 0)
+            CHECK(mkdir(external_job, 0777) == 0);
+        snprintf(victim, sizeof(victim), "%s/keep.pkg", level ? outside : external_job);
+        FILE *sentinel = fopen(victim, "wb");
+        CHECK(sentinel != NULL);
+        if (sentinel) {
+            fputs("outside", sentinel);
+            fclose(sentinel);
+        }
+        if (level)
+            CHECK(mkdir(hidden, 0777) == 0);
+        if (level == 2)
+            CHECK(mkdir(job, 0777) == 0);
+        if (level == 2)
+            snprintf(trap, sizeof(trap), "%s/.ps4mount-links/%d/out", g_scan, id);
+        else
+            snprintf(trap, sizeof(trap), "%s", level ? job : hidden);
+        CHECK(!symlink(outside, trap));
+        CHECK(!add(u, msg, sizeof(msg)));
+        CHECK(!wait_idle(60));
+        CHECK(exists(victim));
+        CHECK(!has_game("bundle", 1));
+        status();
+        jv_t jobs_after_trap, trapped;
+        jv_get(jv_of(g_status, strlen(g_status)), "jobs", &jobs_after_trap);
+        CHECK(jv_index(jobs_after_trap, 0, &trapped) == 0);
+        int trapped_id = (int)jv_get_int(trapped, "id", 0);
+        CHECK(trapped_id == id);
+        CHECK(!links_retry(trapped_id, NULL, msg, sizeof(msg)));
+        CHECK(!wait_idle(60));
+        CHECK(exists(victim));
+        CHECK(!links_cancel(trapped_id, msg, sizeof(msg)));
+        CHECK(exists(victim));
+        reset_scan();
+        unlink(victim);
+        if (level == 0)
+            rmdir(external_job);
+    }
+    rmdir(outside);
+
     printf("== a RAR in %d volumes, pasted out of order, through redirects\n", g_nvol);
     text[0] = 0;
     for (int k = g_nvol; k >= 1; k--) {
@@ -924,6 +983,31 @@ int main(int argc, char **argv) {
     snprintf(p, sizeof(p), "%s/links_queue.txt", g_state);
     CHECK(!exists(p));
 
+
+    printf("== failed extraction cleans only the opened output directory\n");
+    reset_scan();
+    snprintf(g_replaced_output, sizeof(g_replaced_output), "%s/replacement", base);
+    CHECK(mkdir(g_replaced_output, 0777) == 0);
+    snprintf(victim, sizeof(victim), "%s/game.pkg", g_replaced_output);
+    FILE *sentinel = fopen(victim, "wb");
+    CHECK(sentinel != NULL);
+    if (sentinel) {
+        fputs("outside", sentinel);
+        fclose(sentinel);
+    }
+    url(u, sizeof(u), "f", "bundle.zip");
+    CHECK(!add(u, msg, sizeof(msg)));
+    CHECK(!wait_idle(60));
+    result(res, sizeof(res));
+    CHECK(strstr(res, "output changed during extraction") != NULL);
+    CHECK(exists(victim));
+    g_replaced_output[0] = 0;
+    status();
+    jv_t jobs_after_swap, swapped;
+    jv_get(jv_of(g_status, strlen(g_status)), "jobs", &jobs_after_swap);
+    CHECK(jv_index(jobs_after_swap, 0, &swapped) == 0);
+    CHECK(!links_cancel((int)jv_get_int(swapped, "id", 0), msg, sizeof(msg)));
+    CHECK(exists(victim));
 
     printf("== a helper on the network fetches the blocks (the browser extension)\n");
     {

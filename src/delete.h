@@ -23,19 +23,43 @@ static inline int delete_target_ok(const char *root, const char *tid, const char
  * Returns 2 for a screen that opens the window, 1 for a screen that keeps it open (menus
  * and dialogs on the way), 0 otherwise. The first entries are inherited PS5 names kept as
  * harmless legacy inputs; the PS4 names are the confirmed production contract. */
-static inline int delete_scene_kind(const char *name) {
+static inline int delete_scene_kind_until(const char *name, const char *end) {
     static const char *opens[] = {"AppDeleteConfirmScene", "console storage delete content", "DeleteDialogScreen",
                                   "ConfirmContentDeleteScene", "storage_data#application", NULL};
     static const char *keeps[] = {"AppDeletingScene", "ReactPopupMenu", "Noname", "Render.NPXS40021",
                                   "storage management", "ContentDeleteScene", "OptionMenu :", "Parent_NormalStack",
                                   NULL};
-    for (int i = 0; opens[i]; i++)
-        if (strstr(name, opens[i]))
+    for (int i = 0; opens[i]; i++) {
+        const char *match = strstr(name, opens[i]);
+        if (match && match < end && (size_t)(end - match) >= strlen(opens[i]))
             return 2;
-    for (int i = 0; keeps[i]; i++)
-        if (strstr(name, keeps[i]))
+    }
+    for (int i = 0; keeps[i]; i++) {
+        const char *match = strstr(name, keeps[i]);
+        if (match && match < end && (size_t)(end - match) >= strlen(keeps[i]))
             return 1;
+    }
     return 0;
+}
+
+static inline int delete_scene_kind(const char *name) {
+    return delete_scene_kind_until(name, name + strlen(name));
+}
+
+/* A live scene line must name a complete destination. Missing evidence cannot
+ * close an already-open window or establish a safe scene after reconnecting. */
+static inline int delete_live_scene_kind(const char *to) {
+    if (!to)
+        return -1;
+    const char *end = strchr(to, ']');
+    const char *type = strstr(to, " : ");
+    if (!end || !type || type == to || type + 3 >= end)
+        return -1;
+    return delete_scene_kind_until(to, end);
+}
+
+static inline int delete_mount_allowed(int enabled, int live, int safe_scene, int open, int detached) {
+    return enabled && live && safe_scene && !open && detached;
 }
 
 /* Delete-window transitions. Returns 2 when a scene opens/refreshes the window, 1 when a

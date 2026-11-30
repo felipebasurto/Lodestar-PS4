@@ -1051,6 +1051,19 @@ static void test_delete_window(void) {
             printf("  kind %d open %d: %d, wanted %d\n", trans[i].kind, trans[i].open, got, trans[i].want);
         CHECK(got == trans[i].want);
     }
+    CHECK(delete_live_scene_kind("ConfirmContentDeleteScene : ShellUI]") == 2);
+    CHECK(delete_live_scene_kind("Parent_NormalStack : ShellUI]") == 1);
+    CHECK(delete_live_scene_kind("HomeScene : ShellUI]") == 0);
+    CHECK(delete_live_scene_kind("HomeScene : ShellUI") == -1);
+    CHECK(delete_live_scene_kind(" : ShellUI]") == -1);
+    CHECK(delete_live_scene_kind("HomeScene : ]") == -1);
+    CHECK(delete_live_scene_kind(NULL) == -1);
+    CHECK(delete_mount_allowed(1, 1, 1, 0, 1));
+    CHECK(!delete_mount_allowed(0, 1, 1, 0, 1)); /* settings changed during a scan */
+    CHECK(!delete_mount_allowed(1, 0, 1, 0, 1)); /* reader lost */
+    CHECK(!delete_mount_allowed(1, 1, 0, 0, 1)); /* backlog drained, scene still unknown */
+    CHECK(!delete_mount_allowed(1, 1, 1, 1, 1)); /* observed delete scene */
+    CHECK(!delete_mount_allowed(1, 1, 1, 0, 0)); /* detach still unverified */
     CHECK(delete_user_event_ok(1, 1));
     CHECK(!delete_user_event_ok(0, 1));
     CHECK(!delete_user_event_ok(1, 0));

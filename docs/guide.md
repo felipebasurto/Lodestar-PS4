@@ -133,7 +133,7 @@ Use **↑ ↓** to pick a category and **Cross** or **→** to enter it. Inside,
 | DLC | Install large add-ons | When installing internally, also those over 256 MB | Yes |
 | Console | Language | Console, English or Spanish | Console |
 | Console | Start with GoldHEN | Loads Lodestar when GoldHEN starts | No |
-| Console | Read console events | Detects when a game starts and stops. Turn it off if another payload needs the log (AnyPad, for example) | Yes |
+| Console | Read console events | Required to mount games. If turned off or the reader disconnects, Lodestar pauses game mounts. To resume, enable this setting and move to a different screen outside Delete or Storage. | Yes |
 
 The folders to search, the group size when restoring and restoring every game are in the web panel.
 

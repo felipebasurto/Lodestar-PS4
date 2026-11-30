@@ -133,7 +133,7 @@ Con **↑ ↓** eliges una categoría y con **✕** o **→** entras. Dentro, **
 | DLC | Instalar DLC grandes | Al instalar en consola, también los de más de 256 MB | Sí |
 | Consola | Idioma | Consola, inglés o español | Consola |
 | Consola | Arrancar con GoldHEN | Carga Lodestar al arrancar GoldHEN | No |
-| Consola | Leer eventos de consola | Detecta cuándo se abre y se cierra un juego. Desactívalo si otro payload necesita el log (AnyPad, por ejemplo) | Sí |
+| Consola | Leer eventos de consola | Es necesario para montar juegos. Si lo desactivas o el lector se desconecta, Lodestar pausa los montajes. Para reanudarlos, activa este ajuste y cambia de pantalla fuera de Eliminar o Almacenamiento. | Sí |
 
 Las carpetas donde buscar, los grupos al restaurar y la restauración de todos los juegos están en el panel web.
 

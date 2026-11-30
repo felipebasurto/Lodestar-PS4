@@ -145,3 +145,43 @@ int origin_free_path(const char *root, const char *orig, char *out, size_t n) {
     }
     return -1;
 }
+
+int origin_archive_patch(const char *game_dir, long seconds) {
+    int game = open(game_dir, O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
+    if (game < 0)
+        return -1;
+    int dir = -1, fd = -1, rc = -1;
+    char name[64], rel[80], was[1024];
+    if (mkdirat(game, "replaced", 0777) && errno != EEXIST)
+        goto done;
+    dir = openat(game, "replaced", O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
+    if (dir < 0)
+        goto done;
+    for (int i = 0; i < 1000; i++) {
+        if (i)
+            snprintf(name, sizeof(name), "patch-%ld-%d.pkg", seconds, i);
+        else
+            snprintf(name, sizeof(name), "patch-%ld.pkg", seconds);
+        fd = openat(dir, name, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0666);
+        if (fd >= 0 || errno != EEXIST)
+            break;
+    }
+    if (fd < 0)
+        goto done;
+    snprintf(rel, sizeof(rel), "replaced/%s", name);
+    if (!close(fd) &&
+        (origin_find(game_dir, "patch.pkg", was, sizeof(was)) || !origin_add(game_dir, rel, was)) &&
+        !renameat(game, "patch.pkg", dir, name)) {
+        rc = 0;
+    } else {
+        int err = errno;
+        if (!unlinkat(dir, name, 0))
+            printf("[clean] %s/%s (unused update archive reservation, 0 bytes)\n", game_dir, rel);
+        errno = err;
+    }
+done:
+    if (dir >= 0)
+        close(dir);
+    close(game);
+    return rc;
+}

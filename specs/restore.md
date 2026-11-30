@@ -65,6 +65,15 @@ suppression evidence.
 Check: test (data-loss ordering and crash durability). Test: `test/unit.c` › `test_origin`.
 Source: restore evidence durability audit 2026-11-29.
 
+### REST-8: replacing an active update preserves every archived version
+Organizing distinct updates for one title reserves a new archive name for each previous update.
+An existing archive, including one created in the same second, cannot be the rename destination.
+Record the archived update’s original path before moving it when that evidence exists. Record the
+incoming update's origin before adopting it. If adoption fails, keep the previous update
+recoverable with its origin under `replaced/`.
+Check: test (data integrity). Test: `test/restore_io_test.py`.
+Source: audit finding 02.
+
 ## Non-goals
 
 - Restoring system-installed titles by uninstalling the internal copy.

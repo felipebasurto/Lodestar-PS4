@@ -2592,8 +2592,63 @@ static void runtime_clear(void) {
 }
 static int g_scan_manual_active; /* main-loop epoch snapshot of a panel "scan for games" request */
 static int g_deleting; /* a delete screen is open: game folders are unmounted */
-static time_t g_deleting_since;
-static time_t g_deleting_close_at; /* set when the uninstall finished */
+static int g_klog = -1;
+static int g_live; /* klogsrv replays its backlog before following live */
+static int g_safe_scene;
+static int g_mounts_protected;
+static int g_registration_interrupted;
+static char g_panel_uninstall_tid[10];
+static char g_uninstall_dlc_tids[MAX_DLC_TIDS][10];
+static int g_uninstall_ndlc;
+static int g_addcont_held_after_reload;
+
+static void panel_uninstall_path(char path[64], const char *tid) {
+    snprintf(path, 64, STATE_DIR "/%s.uninstall", tid);
+}
+
+/* Unknown or unreadable state must also block exposure. */
+static int panel_uninstall_held(const char *tid) {
+    char path[64];
+    struct stat st;
+    panel_uninstall_path(path, tid);
+    return lstat(path, &st) == 0 || errno != ENOENT;
+}
+
+static int panel_addcont_held(const char *tid) {
+    if (g_addcont_held_after_reload)
+        return 1;
+    for (int i = 0; g_panel_uninstall_tid[0] && i < g_uninstall_ndlc; i++)
+        if (!strcmp(g_uninstall_dlc_tids[i], tid))
+            return 1;
+    return 0;
+}
+
+static int orphaned_uninstall_found(void) {
+    DIR *d = opendir(STATE_DIR);
+    if (!d)
+        return errno != ENOENT;
+    int held = 0;
+    for (;;) {
+        errno = 0;
+        struct dirent *e = readdir(d);
+        if (!e) {
+            held = errno != 0;
+            break;
+        }
+        if (strlen(e->d_name) == 19 && !strcmp(e->d_name + 9, ".uninstall")) {
+            printf("[remove] unresolved marker %s after reload; keeping external add-on mounts off\n", e->d_name);
+            held = 1;
+            break;
+        }
+    }
+    closedir(d);
+    return held;
+}
+
+static int game_mounts_allowed(void) {
+    return delete_mount_allowed(g_cfg.klog, g_klog >= 0 && g_live, g_safe_scene,
+                                g_deleting, g_mounts_protected);
+}
 /* A validated user delete is pending until the system proves the uninstall outcome.
  * The state is deliberately memory-only: losing it can re-add a title, never delete data. */
 static char g_will_delete[10];
@@ -3027,6 +3082,58 @@ static void unmount_title(const char *tid, char (*dtids)[10], int ndtids) {
     }
 }
 
+/* Includes mounts left by an earlier process and titles not yet in g_managed.
+ * Copy targets before detaching: a fresh ownership check refreshes the mount table. */
+static void protect_game_mounts(void) {
+    const struct statfs *table;
+    int n;
+    g_mounts_protected = 0;
+    __atomic_store_n(&g_registration_interrupted, 1, __ATOMIC_RELEASE);
+    if (mount_table(&table, &n, 1))
+        return;
+    char (*targets)[32] = mem_alloc((size_t)n * sizeof(*targets));
+    if (!targets)
+        return;
+    int count = 0, failed = 0;
+    for (int i = 0; i < n; i++) {
+        const char *target = table[i].f_mntonname;
+        char tid[10], expected[PATH_MAX], marker[PATH_MAX];
+        mount_target_kind_t kind = mount_target_kind(target, tid);
+        if (kind == MOUNT_TARGET_NONE)
+            continue;
+        hold_path(expected, sizeof(expected), kind == MOUNT_TARGET_APP ? "app" :
+                  kind == MOUNT_TARGET_PATCH ? "patch" : "addcont", tid);
+        if (mount_owner_owned(mount_layer_owner(target, expected, table[i].f_fstypename,
+                                                table[i].f_mntfromname,
+                                                mount_marker_dir(target, marker, sizeof(marker)) ? marker : NULL)))
+            snprintf(targets[count++], sizeof(*targets), "%s", target);
+    }
+    for (int i = 0; i < count; i++) {
+        char tid[10], expected[PATH_MAX];
+        mount_target_kind_t kind = mount_target_kind(targets[i], tid);
+        hold_path(expected, sizeof(expected), kind == MOUNT_TARGET_APP ? "app" :
+                  kind == MOUNT_TARGET_PATCH ? "patch" : "addcont", tid);
+        if (g_masked && kind == MOUNT_TARGET_APP) {
+            /* The staging parent stays in place (REG-9). Detach only a staged
+             * child visible there now. Recheck the hidden layers after unmask. */
+            mount_obs_t live;
+            mount_scan_fresh(targets[i], expected, &live);
+            if (live.table_known && live.layers && live.top_exact &&
+                unmount_tracked(targets[i], MNT_FORCE))
+                printf("[delete] could not detach staged %s: %s\n", targets[i], strerror(errno));
+            failed = 1;
+            continue;
+        }
+        if (detach_target(targets[i], expected, 1)) {
+            failed = 1;
+            if (first_time(targets[i]))
+                printf("[delete] could not protect %s: owned mount still reachable or unverified\n", targets[i]);
+        }
+    }
+    mem_free(targets);
+    g_mounts_protected = !failed && !g_masked;
+}
+
 /* Postcondition after unmount_title: no app, patch or add-on target still exposes the drive. */
 static int title_detached(const char *tid, char (*dtids)[10], int ndtids) {
     char target[64];
@@ -3062,6 +3169,8 @@ static int addcont_installed(const char *dtid) {
 /* /user/app/<TID> always, /user/patch/<TID> only with an update and
  * /user/addcont/<ADD-ON TID> for each add-on title. */
 static int mount_paths(const char *tid, int has_patch, const char (*dtids)[10], int ndtids) {
+    if (!game_mounts_allowed() || delete_pending_is(tid) || panel_uninstall_held(tid))
+        return -1;
     char target[64], hold[PATH_MAX];
     snprintf(target, sizeof(target), "/user/app/%s", tid);
     hold_path(hold, sizeof(hold), "app", tid);
@@ -3076,6 +3185,8 @@ static int mount_paths(const char *tid, int has_patch, const char (*dtids)[10], 
         return -1;
     }
     for (int i = 0; g_cfg.dlc_mode == DLC_EXTERNAL && i < ndtids; i++) {
+        if (panel_addcont_held(dtids[i]))
+            continue;
         if (addcont_installed(dtids[i])) {
             printf("[mount] /user/addcont/%s holds add-ons installed the normal way, not mounted\n", dtids[i]);
             continue;
@@ -3203,7 +3314,7 @@ static uint32_t title_bgft_error(const char *tid) {
 
 static int title_state(const title_info_t *t) {
     const char *tid = t->title_id;
-    if (installed_internally(tid) || removed(tid) || delete_pending_is(tid))
+    if (installed_internally(tid) || removed(tid) || delete_pending_is(tid) || panel_uninstall_held(tid))
         return -1;
     if (served_elsewhere(t)) {
         if (first_time(t->app_path))
@@ -3338,11 +3449,13 @@ static void *install_thread(void *arg) {
     int rc = 0;
     if (g_reg_mode == REG_TITLEDIR) {
         for (int i = 0; i < g_install_n; i++) {
+            if (__atomic_load_n(&g_registration_interrupted, __ATOMIC_ACQUIRE))
+                break;
             int r = register_call(g_install_tids[i]);
             if (r)
                 rc = r;
         }
-    } else {
+    } else if (!__atomic_load_n(&g_registration_interrupted, __ATOMIC_ACQUIRE)) {
         rc = register_call(NULL);
     }
     __atomic_store_n(&g_install_rc, rc, __ATOMIC_RELAXED);
@@ -3352,7 +3465,7 @@ static void *install_thread(void *arg) {
 
 /* Registers the titles of tids that are not registered yet. */
 static int install_all_start(char (*tids)[10], int n) {
-    if (g_reg_mode == REG_NONE)
+    if (!game_mounts_allowed() || g_reg_mode == REG_NONE)
         return -1; /* never where it corrupts the database */
     if (__atomic_load_n(&g_install_busy, __ATOMIC_ACQUIRE)) {
         printf("[reg] registration still running from an earlier call\n");
@@ -3362,6 +3475,7 @@ static int install_all_start(char (*tids)[10], int n) {
     for (int i = 0; i < n && g_install_n < MAX_TITLES; i++)
         if (!db_is_registered(tids[i]))
             snprintf(g_install_tids[g_install_n++], 10, "%s", tids[i]);
+    __atomic_store_n(&g_registration_interrupted, 0, __ATOMIC_RELEASE);
     __atomic_store_n(&g_install_busy, 1, __ATOMIC_RELEASE);
     pthread_t th;
     if (pthread_create(&th, NULL, install_thread, NULL)) {
@@ -3378,7 +3492,8 @@ static int install_all_start(char (*tids)[10], int n) {
  *   2. one sceAppInstUtilAppInstallAll, then wait until ShellCore has the rows;
  *   3. register_finish: checks the title is registered, writes the marker. */
 static int register_prepare(title_src_t *t) {
-    if (place_files(t) || mount_title(t))
+    if (!game_mounts_allowed() || delete_pending_is(t->app.title_id) ||
+        panel_uninstall_held(t->app.title_id) || place_files(t) || mount_title(t))
         return -1;
     manage(t);
     return 0;
@@ -3496,6 +3611,8 @@ static int unmask_user_app(char (*tids)[10], int n) {
         stage_ops_clear,
     };
     int rc = dbguard_unmask_user_app(&ops, tids, n, &g_masked);
+    if (!rc && !game_mounts_allowed())
+        protect_game_mounts();
     if (rc != 0)
         printf("[reg] /user/app still shows only the staged games after unmount retries; preserving stage and aborting\n");
     return rc;
@@ -3531,6 +3648,8 @@ static int mask_user_app(char (*tids)[10], int n) {
         return 0; /* an open app (the panel app too) or an unreadable process table keeps /user/app in use */
     if (user_app_masked() && unmask_leftover())
         return 0;
+    if (!game_mounts_allowed())
+        return 0;
     stage_clear();
     mkdirs(STAGE_DIR, 0777);
     char new_tids[MAX_TITLES][10];
@@ -3561,7 +3680,7 @@ static int mask_user_app(char (*tids)[10], int n) {
 
 /* Returns 0 when the batch ran without DB errors or unmask failures, -1 on abort (REG-7/REG-9). */
 static int install_all(char (*tids)[10], int n) {
-    if (dbguard_halt_active())
+    if (!game_mounts_allowed() || dbguard_halt_active())
         return -1;
     int need = 0;
     for (int i = 0; i < n; i++)
@@ -3660,6 +3779,8 @@ static int install_all(char (*tids)[10], int n) {
  * is tried again later. */
 static int register_finish(title_src_t *t) {
     const char *tid = t->app.title_id;
+    if (!game_mounts_allowed() || delete_pending_is(tid) || panel_uninstall_held(tid))
+        return -1;
     if (!db_confirms_registered(tid)) {
         printf("[reg] %s: not registered by the system\n", tid);
         return -1;
@@ -4013,28 +4134,30 @@ static int adopt_dir_pass(const char *root, const char *dir, int pass) {
                 continue;
             }
             /* a different update: it replaces the current one, which is kept aside */
-            char old[PATH_MAX];
-            snprintf(old, sizeof(old), "%s/ps4/%s/replaced", root, tid);
-            mkdirs(old, 0777);
-            snprintf(old, sizeof(old), "%s/ps4/%s/replaced/patch-%ld.pkg", root, tid, (long)time(NULL));
-            if (rename(dst, old)) {
+            char game[PATH_MAX];
+            snprintf(game, sizeof(game), "%s/ps4/%s", root, tid);
+            if (origin_archive_patch(game, (long)time(NULL))) {
                 printf("[scan] keep %s aside: %s\n", dst, strerror(errno));
                 continue;
             }
-            /* the update kept aside keeps its original name */
-            char game[PATH_MAX], was[PATH_MAX];
-            snprintf(game, sizeof(game), "%s/ps4/%s", root, tid);
-            if (!origin_find(game, "patch.pkg", was, sizeof(was)))
-                origin_add(game, old + strlen(game) + 1, was);
             notify_kind(NOTIFY_READY, TR("New update for %s (v%s): the previous one was moved to ps4/%s/replaced",
                       "Nueva actualización de %s (v%s): la anterior se movió a ps4/%s/replaced"),
                    tid, ver, tid);
+        }
+        if (is_patch) {
+            char game[PATH_MAX];
+            snprintf(game, sizeof(game), "%s/ps4/%s", root, tid);
+            if (origin_add(game, "patch.pkg", drive_rel(root, path))) {
+                printf("[scan] %s: keeping update in place because its origin could not be saved\n", path);
+                continue;
+            }
         }
         if (rename(path, dst)) {
             printf("[scan] move %s: %s\n", path, strerror(errno));
         } else {
             printf("[scan] moved %s -> %s\n", path, dst);
-            record_origin(root, tid, is_app ? "app.pkg" : "patch.pkg", path);
+            if (is_app)
+                record_origin(root, tid, "app.pkg", path);
             moved++;
         }
     }
@@ -4615,9 +4738,11 @@ static void scan_root(const char *root, int fresh, int reconnected) {
             break;
         if (!(i % 8))
             pump_now();
+        if (!game_mounts_allowed())
+            break;
         title_t *t = &titles[i];
         title_info_copy_t icopy;
-        if (t->state != 0 ||
+        if (t->state != 0 || removed(t->tid) || delete_pending_is(t->tid) || panel_uninstall_held(t->tid) ||
             title_info_fp_copy(root, t->tid, fps[i], &g_cfg, NULL, &icopy, g_scan_m.active ? &g_scan_m.fp : NULL))
             continue;
         const title_info_t *info = &icopy.info;
@@ -4651,7 +4776,7 @@ static void scan_root(const char *root, int fresh, int reconnected) {
             m->mount_warned = 0;
         }
     }
-    if (!pending || dbguard_halt_active()) {
+    if (!pending || !game_mounts_allowed() || dbguard_halt_active()) {
         if (dbguard_halt_active())
             inventory_record_root(root, titles, fps, count, "blocked_corrupt");
         bgftscan_free(&g_bgftscan);
@@ -4753,7 +4878,11 @@ static void scan_root(const char *root, int fresh, int reconnected) {
                 break;
             }
             if (!(k % 4))
-                pump_now(); /* the panel answers while the files of a group are prepared */
+                pump_now();
+            if (!game_mounts_allowed()) {
+                aborted = 1;
+                break;
+            }
             title_t *t = &titles[members[k]];
             title_src_t src;
             prepared[k] = 0;
@@ -4779,7 +4908,7 @@ static void scan_root(const char *root, int fresh, int reconnected) {
             if (src.app.fd > 0)
                 src_close(&src);
         }
-        if (aborted || dbguard_halt_active()) {
+        if (aborted || !game_mounts_allowed() || dbguard_halt_active()) {
             aborted = 1;
             break;
         }
@@ -4789,7 +4918,7 @@ static void scan_root(const char *root, int fresh, int reconnected) {
         int inst_rc = install_all(ids, np);
         if (inst_rc != 0) {
             aborted = 1;
-            if (pilot_mode)
+            if (pilot_mode && game_mounts_allowed())
                 breaker_after_pilot(&g_breaker, dbguard_halt_active(), 0, !user_app_masked(), pending - 1);
             printf("[reg] batch aborted cleanly after install_all failure (db_corrupt=%d, masked=%d)\n",
                    dbguard_halt_active(), user_app_masked());
@@ -4797,6 +4926,10 @@ static void scan_root(const char *root, int fresh, int reconnected) {
         }
         /* own rows only after ShellCore stopped writing to its databases */
         wait_db_quiet(3, 30);
+        if (!game_mounts_allowed()) {
+            aborted = 1;
+            break;
+        }
         if (dbguard_halt_active()) {
             aborted = 1;
             if (pilot_mode)
@@ -5162,7 +5295,6 @@ static int scan_all(int hard) {
         printf("[dbguard] scan_all halted: system database flagged as damaged\n");
         return 1;
     }
-    emu_sync();
     release_dlc_mounts();
     if (!db_ready()) {
         /* every game would look unregistered and be added again: wait for a good read */
@@ -5247,10 +5379,6 @@ static int scan_all(int hard) {
 
 static int klog_connect(void) {
     int s;
-    if (!g_cfg.klog) {
-        printf("[klog] off: the log is left to another payload\n");
-        return -1;
-    }
     s = socket(AF_INET, SOCK_STREAM, 0);
     struct sockaddr_in a = {0};
     a.sin_family = AF_INET;
@@ -5274,31 +5402,41 @@ static const char *after(const char *line, const char *tag) {
 
 static void end_delete_window(void) {
     g_deleting = 0;
-    g_deleting_close_at = 0;
-    for (int i = 0; i < MAX_TITLES; i++)
-        if (delete_window_remount_ok(g_managed[i].used, delete_pending_is(g_managed[i].tid)))
-            mount_paths(g_managed[i].tid, g_managed[i].has_patch, g_managed[i].dlc_tids, g_managed[i].ndlc_tids);
-    printf("[delete] window closed, game folders mounted again\n");
+    printf("[delete] unrelated scene observed; delete window closed\n");
 }
 
-/* The delete-screen classifier is the host-tested pure contract in delete.h. */
-static int delete_scene(const char *name) { return delete_scene_kind(name); }
-
 static void start_delete_window(void) {
-    g_deleting_since = time(NULL);
-    g_deleting_close_at = 0;
     if (g_deleting)
         return;
     g_deleting = 1;
-    for (int i = 0; i < MAX_TITLES; i++) {
-        managed_t *m = &g_managed[i];
-        if (!m->used)
-            continue;
-        if (m->running || title_running(m->tid))
-            continue; /* still open: unmounted when it closes (see the End event) */
-        unmount_title(m->tid, m->dlc_tids, m->ndlc_tids);
+    protect_game_mounts();
+    printf("[delete] delete screen open; owned game mounts %s\n",
+           g_mounts_protected ? "detached" : "not yet verified detached");
+}
+
+static void invalidate_delete_scene(void) {
+    if (g_safe_scene) {
+        g_safe_scene = 0;
+        protect_game_mounts();
     }
-    printf("[delete] delete screen open, game folders unmounted\n");
+}
+
+static void apply_live_delete_scene(const char *to) {
+    int kind = delete_live_scene_kind(to);
+    if (kind < 0) {
+        invalidate_delete_scene();
+        return;
+    }
+    int was_allowed = game_mounts_allowed();
+    int action = delete_window_transition(kind, g_deleting);
+    if (kind != 1)
+        g_safe_scene = kind == 0;
+    if (action > 0)
+        start_delete_window();
+    else if (action < 0)
+        end_delete_window();
+    if (!was_allowed && game_mounts_allowed())
+        scan_request_why(0, SCAN_TRIG_ROUTINE);
 }
 
 /* Copies klog lines about our titles (and crash/mount errors) into the log. Exact repeats
@@ -5674,14 +5812,7 @@ static void handle_klog_line(const char *line) {
         const char *to = strstr(p, "] -> [");
         if (g_deleting)
             printf("[delete] screen %.200s\n", p);
-        if (to) {
-            to += 6;
-            int action = delete_window_transition(delete_scene(to), g_deleting);
-            if (action > 0)
-                start_delete_window();
-            else if (action < 0)
-                end_delete_window();
-        }
+        apply_live_delete_scene(to ? to + 6 : NULL);
     } else if ((p = after(line, "launchApp("))) {
         snprintf(id, sizeof(id), "%.9s", p);
         snprintf(g_last_launch, sizeof(g_last_launch), "%s", id);
@@ -5718,7 +5849,7 @@ static void handle_klog_line(const char *line) {
         snprintf(id, sizeof(id), "%.9s", p);
         managed_t *found = g_deleting ? managed_by(id, NULL) : NULL;
         managed_t *m = delete_user_event_ok(g_deleting, found != NULL) ? found : NULL;
-        if (m)
+        if (m && !panel_uninstall_held(m->tid))
             delete_pending_begin(m);
     } else if ((p = after(line, "AppUnInstallMainExecute ret = [")) && g_will_delete[0]) {
         unsigned long rc = strtoul(p, NULL, 16);
@@ -5727,8 +5858,6 @@ static void handle_klog_line(const char *line) {
             g_will_report = rc != 0;
             g_will_report_at = time(NULL);
         }
-        if (g_deleting)
-            g_deleting_close_at = time(NULL) + 3;
     } else if ((p = after(line, "system file disagree ["))) {
         snprintf(id, sizeof(id), "%.9s", p);
         disagree_seen(id);
@@ -5750,7 +5879,8 @@ static void handle_klog_line(const char *line) {
         snprintf(id, sizeof(id), "%.36s", p);
         managed_t *m = managed_by(NULL, id);
         if (m && delete_playgo_event_kind(g_deleting, 1, 0) == 2) {
-            delete_pending_begin(m);
+            if (!panel_uninstall_held(m->tid))
+                delete_pending_begin(m);
         } else if (strlen(id) == 36 && g_deleting) {
             /* an add-on of one of our games deleted on a delete screen: keep it out until the
              * drive is reconnected. Outside those screens the uninstall is the system's own:
@@ -5776,9 +5906,6 @@ static void handle_klog_line(const char *line) {
                 }
             }
         }
-        /* the delete is done: mount the other games again shortly after */
-        if (g_deleting)
-            g_deleting_close_at = time(NULL) + 3;
     }
 }
 
@@ -6139,6 +6266,10 @@ static int app_add_internal(const char *tid, char *msg, size_t cap, int manual) 
                     "Base del sistema marcada como dañada: no sigas registrando; reinicia/recupera antes de continuar"));
         return -1;
     }
+    if (panel_uninstall_held(tid)) {
+        snprintf(msg, cap, TR("Removal of %s is not verified yet", "La retirada de %s aún no está verificada"), tid);
+        return -1;
+    }
     char rm[64], root[PATH_MAX];
     if (find_root(tid, root, sizeof(root))) {
         snprintf(msg, cap, TR("%s is not on any connected drive", "%s no está en ninguna unidad conectada"), tid);
@@ -6159,7 +6290,7 @@ int app_add(const char *tid, char *msg, size_t cap) { return app_add_internal(ti
 
 /* sceAppInstUtilAppUnInstall in its own thread, waited for at most UNINSTALL_WAIT seconds:
  * a call that never returns (as InstallAll did after rest mode) must not freeze PS4Mount.
- * The wait does not serve the panel (this also runs from a panel request). */
+ * The wait pumps events so other games remain protected during the system call. */
 #define UNINSTALL_WAIT 60
 
 static int g_uninstall_busy, g_uninstall_rc;
@@ -6172,31 +6303,36 @@ static void *uninstall_thread(void *arg) {
     return NULL;
 }
 
-/* 0 or the system error; -2 while an earlier call is still running or this one timed out. */
-static int uninstall_title(const char *tid) {
+/* Returns 1 when a result is available, including failure to start the worker. */
+static int uninstall_title(const char *tid, int *result) {
     if (!g_uninstall_call) {
         printf("[remove] %s: sceAppInstUtilAppUnInstall is not in this firmware\n", tid);
-        return -3;
+        *result = -3;
+        return 1;
     }
     if (__atomic_load_n(&g_uninstall_busy, __ATOMIC_ACQUIRE)) {
         printf("[remove] %s: an earlier uninstall (%s) is still running\n", tid, g_uninstall_tid);
-        return -2;
+        return 0;
     }
     snprintf(g_uninstall_tid, sizeof(g_uninstall_tid), "%s", tid);
     __atomic_store_n(&g_uninstall_busy, 1, __ATOMIC_RELEASE);
     pthread_t th;
-    if (pthread_create(&th, NULL, uninstall_thread, NULL)) {
-        uninstall_thread(NULL);
-        return __atomic_load_n(&g_uninstall_rc, __ATOMIC_ACQUIRE);
+    int err = pthread_create(&th, NULL, uninstall_thread, NULL);
+    if (err) {
+        __atomic_store_n(&g_uninstall_busy, 0, __ATOMIC_RELEASE);
+        *result = -err;
+        return 1;
     }
     pthread_detach(th);
-    for (int i = 0; i < UNINSTALL_WAIT * 10 && __atomic_load_n(&g_uninstall_busy, __ATOMIC_ACQUIRE); i++)
-        usleep(100000);
+    uint64_t deadline = mono_ms() + UNINSTALL_WAIT * 1000;
+    while (__atomic_load_n(&g_uninstall_busy, __ATOMIC_ACQUIRE) && mono_ms() < deadline)
+        pump_events(100);
     if (__atomic_load_n(&g_uninstall_busy, __ATOMIC_ACQUIRE)) {
         printf("[remove] %s: uninstall did not return within %d s\n", tid, UNINSTALL_WAIT);
-        return -2;
+        return 0;
     }
-    return __atomic_load_n(&g_uninstall_rc, __ATOMIC_ACQUIRE);
+    *result = __atomic_load_n(&g_uninstall_rc, __ATOMIC_ACQUIRE);
+    return 1;
 }
 
 static int folder_dlc_tids(const char *game, char (*tids)[10], int max);
@@ -6228,6 +6364,60 @@ static int removal_dlc_tids(const char *root, const char *tid, const managed_t *
     return folder_dlc_tids(game, out, MAX_DLC_TIDS);
 }
 
+static int panel_uninstall_commit(const char *tid, char (*dtids)[10], int ndtids) {
+    char path[64];
+    snprintf(path, sizeof(path), STATE_DIR "/%s.removed", tid);
+    if (write_file(path, tid, strlen(tid), 0666))
+        return -1;
+    snprintf(path, sizeof(path), STATE_DIR "/%s.src", tid);
+    if (!unlink(path))
+        printf("[clean] %s (title removed)\n", path);
+    clean_holds(tid, dtids, ndtids);
+    bgft_remove(tid);
+    managed_t *m = managed_by(tid, NULL);
+    if (m)
+        managed_mark_unused(m);
+    return 0;
+}
+
+static int panel_uninstall_release(const char *tid) {
+    char path[64];
+    panel_uninstall_path(path, tid);
+    if (unlink(path) && errno != ENOENT)
+        return -1;
+    printf("[clean] %s (uninstall result reconciled)\n", path);
+    return 0;
+}
+
+static int panel_uninstall_resolve(int rc) {
+    const char *tid = g_panel_uninstall_tid;
+    if (!rc) {
+        if (!db_confirms_unregistered(tid) || panel_uninstall_commit(tid, g_uninstall_dlc_tids, g_uninstall_ndlc))
+            return -1;
+    } else if (!db_confirms_registered(tid)) {
+        return -1;
+    }
+    if (panel_uninstall_release(tid))
+        return -1;
+    g_panel_uninstall_tid[0] = 0;
+    scan_request_why(0, SCAN_TRIG_ROUTINE);
+    return 0;
+}
+
+static void panel_uninstall_step(void) {
+    if (!g_panel_uninstall_tid[0] || __atomic_load_n(&g_uninstall_busy, __ATOMIC_ACQUIRE))
+        return;
+    char tid[sizeof(g_panel_uninstall_tid)];
+    memcpy(tid, g_panel_uninstall_tid, sizeof(tid));
+    int rc = __atomic_load_n(&g_uninstall_rc, __ATOMIC_ACQUIRE);
+    if (panel_uninstall_resolve(rc))
+        return;
+    if (rc)
+        notify_kind(NOTIFY_WARN, TR("Could not remove %s (0x%08x)", "No se pudo quitar %s (0x%08x)"), tid, rc);
+    else
+        notify_kind(NOTIFY_READY, TR("%s removed from the library", "%s quitado de la biblioteca"), tid);
+}
+
 int app_remove(const char *tid, char *msg, size_t cap) {
     if (dbguard_halt_active()) {
         snprintf(msg, cap, "%s",
@@ -6235,12 +6425,24 @@ int app_remove(const char *tid, char *msg, size_t cap) {
                     "Base del sistema marcada como dañada: no sigas registrando; reinicia/recupera antes de continuar"));
         return -1;
     }
+    if (g_panel_uninstall_tid[0] || panel_uninstall_held(tid)) {
+        snprintf(msg, cap, "%s",
+                 TR("A previous removal is still pending verification", "Una retirada anterior sigue pendiente de verificación"));
+        return -1;
+    }
     managed_t *m = managed_by(tid, NULL);
     char root[PATH_MAX], srcmark[64];
     snprintf(srcmark, sizeof(srcmark), STATE_DIR "/%s.src", tid);
-    if (!remove_owned_ok(installed_internally(tid), m != NULL, exists(srcmark), !find_root(tid, root, sizeof(root)))) {
+    int root_found = find_root(tid, root, sizeof(root)) == 0;
+    if (!remove_owned_ok(installed_internally(tid), m != NULL, exists(srcmark), root_found)) {
         printf("[web] remove %s refused: no Lodestar ownership evidence\n", tid);
         snprintf(msg, cap, TR("%s is not managed by Lodestar", "%s no está gestionado por Lodestar"), tid);
+        return -1;
+    }
+    if (!m && !root_found) {
+        snprintf(msg, cap, "%s",
+                 TR("Reconnect the source drive so Lodestar can check the game's add-ons",
+                    "Vuelve a conectar la unidad de origen para que Lodestar pueda comprobar los DLC del juego"));
         return -1;
     }
     if ((m && m->running) || title_running(tid)) {
@@ -6265,40 +6467,40 @@ int app_remove(const char *tid, char *msg, size_t cap) {
         snprintf(msg, cap, TR("Could not unmount %s; nothing was removed", "No se pudo desmontar %s; no se quitó nada"), tid);
         return -1;
     }
-    char path[64], srcpath[64];
-    snprintf(srcpath, sizeof(srcpath), STATE_DIR "/%s.src", tid);
-    size_t srclen = 0;
-    uint8_t *savedsrc = read_all(srcpath, &srclen);
-    snprintf(path, sizeof(path), STATE_DIR "/%s.removed", tid);
-    write_file(path, tid, strlen(tid), 0666);
-    unlink(srcpath);
-    int rc = reg ? uninstall_title(tid) : 0;
-    if (!rc) {
-        clean_holds(tid, dtids, ndtids);
-        /* the task goes with it: BGFT keeps the state of an id for the whole boot, and a
-         * game added again under the same one could not start */
-        bgft_remove(tid);
-    } else {
-        /* a failed uninstall is not a removal: put back the scan ownership evidence */
-        unlink(path);
-        if (savedsrc && write_file(srcpath, savedsrc, srclen, 0666))
-            printf("[web] remove %s: its source state could not be restored\n", tid);
+    if (reg) {
+        char path[64];
+        panel_uninstall_path(path, tid);
+        if (write_file(path, tid, strlen(tid), 0666)) {
+            snprintf(msg, cap, "%s",
+                     TR("Could not record pending removal", "No se pudo guardar la retirada pendiente"));
+            return -1;
+        }
+        snprintf(g_panel_uninstall_tid, sizeof(g_panel_uninstall_tid), "%s", tid);
+        memcpy(g_uninstall_dlc_tids, dtids, (size_t)ndtids * sizeof(dtids[0]));
+        g_uninstall_ndlc = ndtids;
     }
-    mem_free(savedsrc);
-    if (!rc && m)
-        managed_mark_unused(m);
+    int rc = 0;
+    if (reg) {
+        int finished = uninstall_title(tid, &rc);
+        if (finished)
+            __atomic_store_n(&g_uninstall_rc, rc, __ATOMIC_RELEASE);
+        if (!finished || panel_uninstall_resolve(rc)) {
+            snprintf(msg, cap,
+                     TR("Removal of %s is pending verification. Its mounts stay off.",
+                        "La retirada de %s está pendiente de verificación. Sus montajes siguen desactivados."),
+                     tid);
+            return -1;
+        }
+    } else if (panel_uninstall_commit(tid, dtids, ndtids)) {
+        snprintf(msg, cap, "%s", TR("Could not save removal state", "No se pudo guardar el estado de retirada"));
+        return -1;
+    }
     printf("[web] remove %s: uninstall=0x%08x\n", tid, rc);
-    if (rc == -2)
-        snprintf(msg, cap,
-                 TR("The system did not finish removing %s yet; try again in a moment",
-                    "El sistema aún no terminó de quitar %s; inténtalo de nuevo en un momento"),
-                 tid);
-    else
-        snprintf(msg, cap,
-                 rc ? TR("Failed to remove %s (0x%08x)", "No se pudo quitar %s (0x%08x)")
-                    : TR("%s removed from the library. Its pkgs stay where they are.",
-                         "%s quitado de la biblioteca. Sus pkgs se quedan donde están."),
-                 tid, rc);
+    snprintf(msg, cap,
+             rc ? TR("Failed to remove %s (0x%08x)", "No se pudo quitar %s (0x%08x)")
+                : TR("%s removed from the library. Its pkgs stay where they are.",
+                     "%s quitado de la biblioteca. Sus pkgs se quedan donde están."),
+             tid, rc);
     return rc ? -1 : 0;
 }
 
@@ -7752,15 +7954,17 @@ static int same_file(const char *path, const void *data, size_t size) {
     return same;
 }
 
-static int g_klog = -1, g_web = -1;
+static int g_web = -1;
 
 /* Closes the ports and the log before main returns: the process stays (it is the
  * loader's) and anything left open in it would keep the next PS4Mount out. */
 static void shutdown_daemon(int lock) {
+    g_safe_scene = 0;
     if (user_app_masked() && !__atomic_load_n(&g_install_busy, __ATOMIC_ACQUIRE))
         unmask_leftover();
     if (g_web >= 0)
         close(g_web);
+    protect_game_mounts();
     web_stop(); /* before subsystems and log: no worker may still call links or hold a queued fd */
     links_stop();
     install_close();
@@ -7983,7 +8187,16 @@ static int still_listening(int s) {
     return s >= 0 && !getsockopt(s, SOL_SOCKET, SO_ACCEPTCONN, &on, &n) && on;
 }
 
-static int g_live; /* klogsrv replays its backlog first: live after the first quiet 100 ms */
+static void klog_reader_lost(void) {
+    g_live = 0;
+    g_safe_scene = 0;
+    int reader = g_klog;
+    g_klog = -1;
+    protect_game_mounts();
+    if (reader >= 0)
+        close(reader);
+    printf("[klog] reader stopped; game mounts held until a live safe scene\n");
+}
 
 /* Rest mode would cut a download (and close the payload's sockets): while one runs,
  * the system is told every few seconds that the console is in use, as when a pad is
@@ -8006,22 +8219,32 @@ static void keep_awake(void) {
 static void pump_events(int ms) {
     static char buf[16384], line[4096];
     static size_t ll;
+    static int overflow;
+    static uint64_t last_read, next_connect;
     struct timespec end;
     clock_gettime(CLOCK_MONOTONIC, &end);
     end.tv_sec += ms / 1000;
     end.tv_nsec += (long)(ms % 1000) * 1000000;
+    end.tv_sec += end.tv_nsec / 1000000000;
+    end.tv_nsec %= 1000000000;
     for (;;) {
         if (!g_masked)
             web_owner_pump();
-        if (g_klog < 0) {
+        if (!g_cfg.klog && g_klog >= 0)
+            klog_reader_lost();
+        if (g_cfg.klog && g_klog < 0 && mono_ms() >= next_connect) {
             g_klog = klog_connect();
-            g_live = 0;
+            next_connect = mono_ms() + 1000;
+            last_read = mono_ms();
+            ll = 0;
+            overflow = 0;
         }
         struct timespec now;
         clock_gettime(CLOCK_MONOTONIC, &now);
-        long left = (end.tv_sec - now.tv_sec) * 1000 + (end.tv_nsec - now.tv_nsec) / 1000000;
-        if (left <= 0)
+        int64_t remaining = (end.tv_sec - now.tv_sec) * INT64_C(1000000000) + end.tv_nsec - now.tv_nsec;
+        if (remaining <= 0)
             return;
+        long left = (long)((remaining + 999999) / 1000000);
         long wait = g_live || g_klog < 0 ? left : (left < 100 ? left : 100);
         struct timeval tv = {wait / 1000, (wait % 1000) * 1000};
         fd_set fs;
@@ -8047,37 +8270,53 @@ static void pump_events(int ms) {
             return;
         }
         int ready = select(maxfd + 1, &fs, NULL, NULL, &tv);
-        if (ready == 0 && !g_live && g_klog >= 0) {
+        if (ready == 0 && !g_live && g_klog >= 0 && mono_ms() - last_read >= 100) {
             g_live = 1;
+            overflow |= ll != 0; /* discard a record that began during replay */
+            ll = 0;
             printf("[klog] backlog done, following live\n");
+        }
+        if (ready < 0 && errno != EINTR) {
+            if (g_klog >= 0)
+                klog_reader_lost();
+            return;
         }
         if (ready <= 0)
             continue;
+        if (g_klog >= 0 && FD_ISSET(g_klog, &fs)) {
+            ssize_t n = read(g_klog, buf, sizeof(buf));
+            if (n <= 0) {
+                if (n < 0 && errno == EINTR)
+                    continue;
+                klog_reader_lost();
+                continue;
+            }
+            last_read = mono_ms();
+            for (ssize_t i = 0; i < n; i++) {
+                if (buf[i] != '\n') {
+                    if (ll < sizeof(line) - 1)
+                        line[ll++] = buf[i];
+                    else
+                        overflow = 1;
+                    continue;
+                }
+                line[ll] = 0;
+                ll = 0;
+                if (dbguard_observe_klog(&g_dbguard, line))
+                    dbguard_halt_active();
+                if (g_live && g_cfg.klog) {
+                    if (overflow)
+                        invalidate_delete_scene();
+                    else
+                        handle_klog_line(line);
+                }
+                overflow = 0;
+            }
+        }
         if (owner_wake >= 0 && FD_ISSET(owner_wake, &fs))
             web_owner_pump();
         if (g_web >= 0 && FD_ISSET(g_web, &fs))
             web_serve(g_web);
-        if (g_klog < 0 || !FD_ISSET(g_klog, &fs))
-            continue;
-        ssize_t n = read(g_klog, buf, sizeof(buf));
-        if (n <= 0) {
-            close(g_klog);
-            g_klog = -1;
-            continue;
-        }
-        for (ssize_t i = 0; i < n; i++) {
-            if (buf[i] != '\n') {
-                if (ll < sizeof(line) - 1)
-                    line[ll++] = buf[i];
-                continue;
-            }
-            line[ll] = 0;
-            ll = 0;
-            if (dbguard_observe_klog(&g_dbguard, line))
-                dbguard_halt_active();
-            if (g_live)
-                handle_klog_line(line);
-        }
     }
 }
 
@@ -8167,6 +8406,13 @@ int main(void) {
     check_firmware();
     if (user_app_masked())
         unmask_leftover();
+    g_addcont_held_after_reload = orphaned_uninstall_found();
+    protect_game_mounts();
+    notify_kind(NOTIFY_WARN, "%s", g_cfg.klog
+        ? TR("Game mounts paused. Move to another screen outside Delete or Storage.",
+             "Montaje de juegos en pausa. Cambia de pantalla fuera de Eliminar o Almacenamiento.")
+        : TR("Game mounts paused. Enable Read console events in Lodestar settings.",
+             "Montaje de juegos en pausa. Activa Leer eventos de consola en los ajustes de Lodestar."));
     dbguard_halt_active();
     coexist_publish();
     /* left behind if an earlier load stopped mid-check: removed before the panel can ask for one */
@@ -8202,10 +8448,8 @@ int main(void) {
             if (was || g_web >= 0) /* log changes only, not every retry */
                 printf("[main] web panel %s\n", g_web >= 0 ? "listening again" : "unavailable");
         }
-        if (g_deleting && g_deleting_close_at && time(NULL) >= g_deleting_close_at)
-            end_delete_window();
-        if (g_deleting && time(NULL) - g_deleting_since > 600)
-            end_delete_window(); /* the line of the screen change was missed */
+        if (!g_mounts_protected)
+            protect_game_mounts();
         if (g_restore_n || g_restore_all) {
             if (!dbguard_halt_active())
                 run_restore(g_restore_all ? NULL : g_restore_tids, g_restore_n, 1);
@@ -8214,7 +8458,8 @@ int main(void) {
             continue;
         }
         delete_pending_step();
-        if (g_readd_tid[0] && !g_deleting) {
+        panel_uninstall_step();
+        if (g_readd_tid[0] && game_mounts_allowed()) {
             char tid[10];
             snprintf(tid, sizeof(tid), "%s", g_readd_tid);
             g_readd_tid[0] = 0;
@@ -8241,7 +8486,16 @@ int main(void) {
             usb_mask = cur;
             usb_init = 1;
         }
-        if (scan_due(time(NULL)) && !g_deleting) {
+        static time_t next_storage_housekeeping;
+        time_t now = time(NULL);
+        if (now >= next_storage_housekeeping) {
+            if (!dbguard_halt_active())
+                emu_sync();
+            install_cleanup();
+            dlc_pending_check();
+            next_storage_housekeeping = now + 10;
+        }
+        if (scan_due(now) && game_mounts_allowed()) {
             int manual = 0, hard = 0;
             scan_trigger_t trig = SCAN_TRIG_ROUTINE;
             unsigned scan_seq = scan_begin_why(&manual, &hard, &trig);
@@ -8298,8 +8552,6 @@ int main(void) {
                 scan_metrics_format(&g_scan_m, sline, sizeof(sline));
                 printf("%s\n", sline);
             }
-            install_cleanup();
-            dlc_pending_check();
         }
         keep_awake();
         pump_events(1000);

@@ -79,6 +79,8 @@ LAF="-Ithird_party/libarchive"
 echo "== unit"
 $CC $FLAGS -o "$B/unit" test/unit.c src/bgftscan.c src/build.c src/mem.c src/lang.c src/check.c src/crypto.c src/pkg.c src/origin.c src/autorun.c
 "$B/unit"
+python3 -I test/delete_integration_test.py
+python3 -I test/restore_io_test.py
 
 echo "== pkg catalog"
 $CC $FLAGS -o "$B/catalog_test" test/catalog_test.c src/catalog.c src/pkg.c src/mem.c src/la_alloc.c src/crypto.c

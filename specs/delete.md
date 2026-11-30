@@ -26,9 +26,12 @@ Check: read (the state machine remains in `main.c` pending console validation). 
 
 ### DEL-3: the delete window opens on confirmed PS4 delete screens and stays open through their dialogs
 The classifier recognizes the two PS4 delete flows: home-screen Options > Delete and Settings > Storage.
-Menus/confirmation/deletion scenes keep it open; unrelated scenes close it. Unconfirmed PS5-only names are
+Menus/confirmation/deletion scenes keep it open; only an observed unrelated scene closes it. A timer
+or uninstall result cannot close it. The mount and registration admission checks must also apply after
+processing events inside an already-running scan. A malformed focus transition suspends mounting
+until a complete, unrelated transition arrives. Unconfirmed PS5-only names are
 legacy compatibility inputs, not evidence of PS4 support.
-Check: test (keep bars 2 and 5: data loss and past regressions). Test: `test/unit.c` › `test_delete_scene`.
+Check: test (keep bars 2 and 5: data loss and past regressions). Tests: `test/unit.c` › `test_delete_scene` and `test/delete_integration_test.py`.
 Source: AI-WORKFLOW.md rule 2.
 
 ### DEL-4: a delete event outside an open delete window is not a user delete
@@ -44,7 +47,12 @@ in `src/main.c`.
 is admitted only when the title is currently managed, has PS4Mount source state, or is present in a scanned library
 root, and never when the title is installed internally without a PS4Mount mount. Running or still-mounted app, patch or add-on targets are
 refused before any state changes. If the system uninstall fails after removal state was written, that state is rolled
-back before the request returns.
+back before the request returns. A wait timeout is a pending operation. Before the call, persist a
+per-title uninstall marker that blocks remount, add and another removal. A delayed result is reconciled
+only when the worker returns and a fresh database read confirms the result. Apply the same confirmation
+when the worker returns within the request deadline. If either cannot be verified,
+keep the marker and source ownership evidence. A daemon reload alone never clears an unresolved marker.
+When no live managed record exists, removal also requires a connected root to resolve add-on targets.
 Check: test (keep bar 2: data loss/security). Test: `test/unit.c` › `test_remove_admission`. Source: delete audit
 2026-11-25.
 
@@ -86,6 +94,17 @@ USB content must not reappear while the system uninstaller may still be committe
 the pending-delete rules of DEL-6 decide its later commit or rollback.
 Check: test (ordering and data-loss safety). Test: `test/dbguard_test.c`.
 Source: delete-window remount race audit 2026-11-29.
+
+### DEL-9: game mounts require a live event reader and a known safe scene
+On startup, after a reader disconnect, or after turning the reader back on, wait for a live unrelated
+scene before allowing game mounts and registration. A quiet backlog and partial scene lines are
+insufficient. Disabled, disconnected or unsynchronized readers and open delete screens hold mounts
+and registration. Detach owned game targets when protection is needed, including targets left by a
+previous daemon run. Use the ownership checks in MNT-1 and MNT-3. Shutdown detaches owned targets
+before giving up the reader. Log unresolved detaches and keep admission closed until they can be
+rechecked. A game whose deletion is pending remains blocked after an unrelated scene.
+Check: test (ordering and data loss). Tests: `test/unit.c` and `test/delete_integration_test.py`.
+Source: audit findings 01 and 05.
 
 ## Non-goals
 

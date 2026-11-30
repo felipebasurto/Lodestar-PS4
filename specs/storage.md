@@ -88,7 +88,10 @@ Source: user (2026-11-24: idea 3, the storage panel). The old page (`/legacy`) d
 Upload part files, download part files, extraction outputs, `.info`/queue/state files and cleanup paths
 are filesystem boundaries. Lodestar creates new outputs exclusively where possible, uses `O_NOFOLLOW`,
 treats dangling symlinks as occupied names, accepts append/part state only for regular files without extra
-hard links, and cleanup removes symlink traps themselves rather than writing through them.
+hard links, and cleanup removes symlink traps themselves rather than writing through them. Cleanup must walk
+the selected scan folder, hidden download parent, job folder and output folder without following links,
+and remove entries relative to the verified directory descriptors. If
+a directory is a link or otherwise cannot be verified, leave its contents untouched.
 Check: test (data-loss/security). Tests: `test/upload_test.c`, `test/links_test.c`.
 Source: transfer file-creation audit 2026-11-29.
 

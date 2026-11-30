@@ -50,7 +50,7 @@ var LANGS = {
       'Los pkgs enviados a la memoria de la consola se añaden desde ahí, sin esperar una instalación. Ocupan espacio interno.',
     "Console storage: turn on \"Also use pkgs in the console's /data/Lodestar\" in Settings":
       'Memoria de la consola: activa "Usar también los pkgs de /data/Lodestar de la consola" en Ajustes',
-    "Read the console's log (game start and stop)": 'Leer el log de la consola (inicio y fin de juego)',
+    "Read console events (required to mount games)": 'Leer eventos de consola (necesario para montar juegos)',
     'Only one payload can read it. Turn it off if another one needs it, such as AnyPad. Lodestar then notices a running game a few seconds later.':
       'Solo un payload puede leerlo. Desactívalo si otro lo necesita, como AnyPad. Lodestar notará entonces un juego en marcha unos segundos más tarde.',
     'Remove several': 'Quitar varios',

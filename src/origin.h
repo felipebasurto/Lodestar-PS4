@@ -25,3 +25,6 @@ int restored_count(const char *list);
 /* Joins an original path to a free name in its folder: "<root>/<orig>", or with " (1)",
  * " (2)"... before the extension when the name is taken. 0 when a free name was found. */
 int origin_free_path(const char *root, const char *orig, char *out, size_t n);
+
+/* Archives the active patch under replaced/ and preserves its origin. */
+int origin_archive_patch(const char *game_dir, long seconds);

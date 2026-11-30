@@ -117,6 +117,10 @@ typedef struct {
     int complete, ranges;
 } vol_t;
 
+typedef struct {
+    int root, work, out;
+} work_handles_t;
+
 static struct {
     pthread_mutex_t mu;
     pthread_cond_t cv;
@@ -124,6 +128,7 @@ static struct {
     int nvol, kind;
     const ljob_t *job;
     char work[PATH_MAX];
+    work_handles_t handles;
     int stop;          /* atomically published: failure, cancel, stopping, or the archive read to its end */
     int failed;
     char err[600];
@@ -194,6 +199,18 @@ static void json_esc(buf_t *b, const char *s) {
             buf_put(b, s, 1);
     }
     buf_put(b, "\"", 1);
+}
+
+static const char *work_name(const char *path) {
+    const char *slash = strrchr(path, '/');
+    return slash ? slash + 1 : path;
+}
+
+static void discard_download_file(int dir, const char *path, const char *why) {
+    const char *name = work_name(path);
+    struct stat st;
+    if (!fstatat(dir, name, &st, AT_SYMLINK_NOFOLLOW) && !unlinkat(dir, name, 0))
+        printf("[clean] %s (%s, %lld bytes)\n", path, why, (long long)st.st_size);
 }
 
 static int halted(void) { return rt_stop_read() || transfer_stopping(); }
@@ -1199,9 +1216,14 @@ static int strong_etag(const char *etag) {
 static int same_file_as_before(int vi) {
     char p[PATH_MAX], line[256];
     info_path(vi, p, sizeof(p));
-    FILE *f = fopen(p, "r");
-    if (!f)
+    int fd = openat(g_rt.handles.work, work_name(p), O_RDONLY | O_NOFOLLOW);
+    if (fd < 0)
         return 0;
+    FILE *f = fdopen(fd, "r");
+    if (!f) {
+        close(fd);
+        return 0;
+    }
     int same = 0;
     if (fgets(line, sizeof(line), f)) {
         line[strcspn(line, "\n")] = 0;
@@ -1213,15 +1235,18 @@ static int same_file_as_before(int vi) {
     return same;
 }
 
-/* state files of the work folder, never through a link someone left there */
-static FILE *fopen_own_write(const char *path) {
-    /* a state file is written whole: remove the old name, then never take a race winner's file */
-    unlink(path);
-    int fd = open(path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0666);
+static FILE *fopen_new_state(int dir, const char *name) {
+    int fd = openat(dir, name, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0666);
     FILE *f = fd < 0 ? NULL : fdopen(fd, "w");
     if (fd >= 0 && !f)
         close(fd);
     return f;
+}
+
+/* Replace work state relative to the directory bound to this transfer. */
+static FILE *fopen_work_write(const char *path) {
+    discard_download_file(g_rt.handles.work, path, "replacing download state");
+    return fopen_new_state(g_rt.handles.work, work_name(path));
 }
 
 static FILE *fopen_own_append(const char *path) {
@@ -1241,7 +1266,7 @@ static FILE *fopen_own_append(const char *path) {
 static void save_info(int vi) {
     char p[PATH_MAX];
     info_path(vi, p, sizeof(p));
-    FILE *f = fopen_own_write(p);
+    FILE *f = fopen_work_write(p);
     if (f) {
         fprintf(f, "%llu\t%s\n", (unsigned long long)g_rt.v[vi].size, g_rt.v[vi].etag);
         fclose(f);
@@ -1250,7 +1275,7 @@ static void save_info(int vi) {
 
 static int download_file(int vi, const char *part, char *err, size_t n) {
     vol_t *v = &g_rt.v[vi];
-    int fd = open(part, O_RDWR | O_CREAT | O_NOFOLLOW, 0666);
+    int fd = openat(g_rt.handles.work, work_name(part), O_RDWR | O_CREAT | O_NOFOLLOW, 0666);
     struct stat st;
     if (fd >= 0 && (fstat(fd, &st) || !S_ISREG(st.st_mode) || st.st_nlink != 1)) {
         close(fd);
@@ -1385,7 +1410,7 @@ static ssize_t raw_read(struct archive *a, xvol_t *x) {
     if (x->fd < 0) {
         char p[PATH_MAX];
         part_path(x->i, p, sizeof(p));
-        if ((x->fd = open(p, O_RDONLY)) < 0) {
+        if ((x->fd = openat(g_rt.handles.work, work_name(p), O_RDONLY | O_NOFOLLOW)) < 0) {
             archive_set_error(a, errno, "cannot open the part file");
             return -1;
         }
@@ -1462,9 +1487,9 @@ static int x_switch(struct archive *a, void *from, void *to) {
         if (g_rt.stream) {
             char path[PATH_MAX];
             part_path(p->i, path, sizeof(path));
-            unlink(path);
+            discard_download_file(g_rt.handles.work, path, "archive volume consumed");
             info_path(p->i, path, sizeof(path));
-            unlink(path);
+            discard_download_file(g_rt.handles.work, path, "archive volume consumed");
         }
     }
     if (q) {
@@ -1476,9 +1501,9 @@ static int x_switch(struct archive *a, void *from, void *to) {
     return ARCHIVE_OK;
 }
 
-/* A name in dir not taken yet. lstat: a dangling symlink is taken too, never a path to
+/* A name in dir not taken yet. A dangling symlink is taken too, never a path to
  * write through. -1 when no candidate is free or the directory cannot be checked. */
-static int free_path(const char *dir, const char *name, char *out, size_t n) {
+static int free_path(int fd, const char *dir, const char *name, char *out, size_t n) {
     struct stat st;
     int first_error = 0;
     snprintf(out, n, "%.3800s/%.250s", dir, name);
@@ -1486,7 +1511,7 @@ static int free_path(const char *dir, const char *name, char *out, size_t n) {
     for (int i = 0; i < 1000; i++) {
         if (i)
             snprintf(out, n, "%.3800s/%.*s (%d)%s", dir, (int)(l - e), name, i, name + l - e);
-        if (lstat(out, &st)) {
+        if (fstatat(fd, work_name(out), &st, AT_SYMLINK_NOFOLLOW)) {
             if (errno == ENOENT)
                 return 0;
             if (!first_error)
@@ -1526,8 +1551,8 @@ static int archive_failure(struct archive *a) {
 static int extract_pkg(struct archive *a, struct archive_entry *e, const char *outdir, const char *name) {
     char path[PATH_MAX];
     int fd = -1;
-    if (!free_path(outdir, name, path, sizeof(path)))
-        fd = open(path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0666);
+    if (!free_path(g_rt.handles.out, outdir, name, path, sizeof(path)))
+        fd = openat(g_rt.handles.out, work_name(path), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0666);
     if (fd < 0) {
         fail_job(TR("cannot write %s (%s)", "no se puede escribir %s (%s)"), path, strerror(errno));
         return -1;
@@ -1585,7 +1610,7 @@ static int extract_pkg(struct archive *a, struct archive_entry *e, const char *o
         }
     }
     if (rc)
-        unlink(path);
+        discard_download_file(g_rt.handles.out, path, "failed archive extraction");
     return rc;
 }
 
@@ -1737,54 +1762,157 @@ static void *x_thread(void *arg) {
 
 /* --- a whole download --- */
 
-/* Deletes the files of a download's work folder (only what PS4Mount puts there). */
-static void wipe_work(const char *work) {
-    char out[PATH_MAX];
-    snprintf(out, sizeof(out), "%.4000s/out", work);
-    const char *dirs[2] = {out, work};
-    for (int k = 0; k < 2; k++) {
-        DIR *d = opendir(dirs[k]);
-        struct dirent *e;
-        while (d && (e = readdir(d))) {
-            if (e->d_name[0] == '.' || (k == 1 && !strcmp(e->d_name, "out")))
-                continue;
-            char p[PATH_MAX];
-            snprintf(p, sizeof(p), "%.3800s/%.250s", dirs[k], e->d_name);
-            struct stat st;
-            if (!lstat(p, &st) && (S_ISREG(st.st_mode) || S_ISLNK(st.st_mode)))
-                unlink(p); /* a link itself is removed, never the file it points to */
-        }
-        if (d)
-            closedir(d);
-        rmdir(dirs[k]);
-    }
+/* Open only directories relative to the selected scan root. In particular, no
+ * symlink in the hidden parent, job folder or output folder can redirect cleanup. */
+static int work_subdir(int parent, const char *name, int create) {
+    if (create && mkdirat(parent, name, 0777) && errno != EEXIST)
+        return -1;
+    return openat(parent, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
 }
 
-static void work_dir(const char *scan, int id, char *out, size_t n) { snprintf(out, n, "%.3900s/" WORK_DIR "/%d", scan, id); }
+static int wipe_work_files(int fd, const char *why) {
+    int copy = dup(fd);
+    if (copy < 0)
+        return -1;
+    DIR *dir = fdopendir(copy);
+    if (!dir) {
+        close(copy);
+        return -1;
+    }
+    rewinddir(dir);
+    int rc = 0;
+    for (;;) {
+        errno = 0;
+        struct dirent *e = readdir(dir);
+        if (!e) {
+            if (errno)
+                rc = -1;
+            break;
+        }
+        if (e->d_name[0] == '.' || !strcmp(e->d_name, "out"))
+            continue;
+        struct stat st;
+        if (fstatat(fd, e->d_name, &st, AT_SYMLINK_NOFOLLOW)) {
+            if (errno != ENOENT)
+                rc = -1;
+            continue;
+        }
+        if (S_ISREG(st.st_mode) || S_ISLNK(st.st_mode)) {
+            if (unlinkat(fd, e->d_name, 0))
+                rc = -1;
+            else
+                printf("[clean] download %s, %s (%lld bytes)\n", e->d_name, why, (long long)st.st_size);
+        }
+    }
+    closedir(dir);
+    return rc;
+}
+
+static int same_work_directory(int a, int b) {
+    struct stat left, right;
+    return !fstat(a, &left) && !fstat(b, &right) &&
+           left.st_dev == right.st_dev && left.st_ino == right.st_ino;
+}
+
+/* Prepare a job or clean it using verified directory descriptors. Keep the
+ * opened directories for the whole active transfer, including extraction. */
+static int download_workspace(const char *scan, int id, int prepare, int fresh, work_handles_t *active) {
+    int root = open(scan, O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
+    if (root < 0)
+        return -1;
+    int parent = work_subdir(root, WORK_DIR, prepare);
+    int work = -1, out = -1, rc = -1;
+    char name[16];
+    snprintf(name, sizeof(name), "%d", id);
+    if (parent < 0) {
+        rc = !prepare && errno == ENOENT ? 0 : -1;
+        goto done;
+    }
+    work = work_subdir(parent, name, prepare);
+    if (work < 0) {
+        rc = !prepare && errno == ENOENT ? 0 : -1;
+        goto done;
+    }
+    out = work_subdir(work, "out", prepare);
+    if (out < 0 && (prepare || errno != ENOENT))
+        goto done;
+    if (!prepare && active && (!same_work_directory(root, active->root) ||
+                               !same_work_directory(work, active->work) ||
+                               (out >= 0 && !same_work_directory(out, active->out))))
+        goto done;
+    if (out >= 0 && wipe_work_files(out, "clearing download output"))
+        goto done;
+    if (fresh && wipe_work_files(work, "clearing download parts"))
+        goto done;
+    if (!prepare) {
+        if (out >= 0 && unlinkat(work, "out", AT_REMOVEDIR))
+            goto done;
+        if (unlinkat(parent, name, AT_REMOVEDIR))
+            goto done;
+        unlinkat(root, WORK_DIR, AT_REMOVEDIR); /* only when no other job remains */
+    }
+    if (prepare) {
+        *active = (work_handles_t){.root = root, .work = work, .out = out};
+        root = work = out = -1;
+    }
+    rc = 0;
+done:
+    if (out >= 0)
+        close(out);
+    if (work >= 0)
+        close(work);
+    if (parent >= 0)
+        close(parent);
+    if (root >= 0)
+        close(root);
+    return rc;
+}
 
 /* The pkgs in out go to dir in the scan folder: the folder in one rename, or file by file
  * when dir is there already. 0 when all went. */
 static int move_out(const char *out, const char *dir, char *err, size_t n) {
-    if (!rename(out, dir))
+    int visible = work_subdir(g_rt.handles.work, "out", 0);
+    int same = visible >= 0 && same_work_directory(visible, g_rt.handles.out);
+    if (visible >= 0)
+        close(visible);
+    if (!same) {
+        snprintf(err, n, "%s", TR("the download folder changed", "la carpeta de descarga cambió"));
+        return -1;
+    }
+    const char *folder = work_name(dir);
+    if (!renameat(g_rt.handles.work, "out", g_rt.handles.root, folder))
         return 0;
-    mkdir(dir, 0777);
-    DIR *d = opendir(out);
+    int destination = work_subdir(g_rt.handles.root, folder, 1);
+    if (destination < 0) {
+        snprintf(err, n, "%s", TR("could not open download destination", "no se pudo abrir el destino de la descarga"));
+        return -1;
+    }
+    int copy = dup(g_rt.handles.out);
+    DIR *d = copy >= 0 ? fdopendir(copy) : NULL;
+    if (!d) {
+        if (copy >= 0)
+            close(copy);
+        close(destination);
+        snprintf(err, n, "%s", TR("could not open download output", "no se pudo abrir la salida de descarga"));
+        return -1;
+    }
+    rewinddir(d);
     struct dirent *e;
     int rc = 0;
-    while (d && (e = readdir(d))) {
+    while ((e = readdir(d))) {
         if (e->d_name[0] == '.')
             continue;
         char from[PATH_MAX], to[PATH_MAX];
         snprintf(from, sizeof(from), "%.3800s/%.250s", out, e->d_name);
-        if (free_path(dir, e->d_name, to, sizeof(to)) || rename(from, to)) {
+        if (free_path(destination, dir, e->d_name, to, sizeof(to)) ||
+            renameat(g_rt.handles.out, e->d_name, destination, work_name(to))) {
             snprintf(err, n, TR("%s could not be renamed (%s)", "%s no se pudo renombrar (%s)"), from, strerror(errno));
             rc = -1;
             break;
         }
     }
-    if (d)
-        closedir(d);
-    rmdir(out);
+    closedir(d);
+    close(destination);
     return rc;
 }
 
@@ -1798,19 +1926,20 @@ static ljob_t *find_locked(int id) {
 static void save_queue_locked(void);
 
 /* 0 done; 1 to be kept for later (PS4Mount stopping); -1 failed (g_rt.err says why). */
-static int run_job(ljob_t *j) {
-    char scan[PATH_MAX], out[PATH_MAX], err[600] = "", part[PATH_MAX];
-    if (g_host.dest_dir(j->dest, scan, sizeof(scan))) {
+static int run_job(ljob_t *j, char scan[PATH_MAX]) {
+    char out[PATH_MAX], err[600] = "", part[PATH_MAX];
+    if (g_host.dest_dir(j->dest, scan, PATH_MAX)) {
+        scan[0] = 0;
         fail_job(TR("%s is not available", "%s no está disponible"), j->dest);
         return -1;
     }
-    char parent[PATH_MAX];
-    snprintf(parent, sizeof(parent), "%.3900s/" WORK_DIR, scan);
-    mkdir(parent, 0777);
-    work_dir(scan, j->id, g_rt.work, sizeof(g_rt.work));
+    int len = snprintf(g_rt.work, sizeof(g_rt.work), "%s/" WORK_DIR "/%d", scan, j->id);
+    if (len < 0 || len > 3800 || download_workspace(scan, j->id, 1, !j->started, &g_rt.handles)) {
+        g_rt.work[0] = 0;
+        fail_job("%s", TR("could not safely open the download folder", "no se pudo abrir la carpeta de descarga con seguridad"));
+        return -1;
+    }
     if (!j->started) {
-        /* a new download: nothing of an older one with the same number */
-        wipe_work(g_rt.work);
         pthread_mutex_lock(&g_mu);
         j->started = 1;
         ljob_t *q = find_locked(j->id);
@@ -1819,22 +1948,7 @@ static int run_job(ljob_t *j) {
         save_queue_locked();
         pthread_mutex_unlock(&g_mu);
     }
-    mkdir(g_rt.work, 0777);
     snprintf(out, sizeof(out), "%.4000s/out", g_rt.work);
-    /* the archive is read again from its start: its pkgs are written again */
-    {
-        DIR *d = opendir(out);
-        struct dirent *e;
-        while (d && (e = readdir(d))) {
-            char p[PATH_MAX];
-            snprintf(p, sizeof(p), "%.3800s/%.250s", out, e->d_name);
-            if (e->d_name[0] != '.')
-                unlink(p);
-        }
-        if (d)
-            closedir(d);
-    }
-    mkdir(out, 0777);
 
     set_phase("probing");
     int kind = j->kind;
@@ -1890,7 +2004,7 @@ static int run_job(ljob_t *j) {
     for (int i = 0; i < j->nvol; i++) {
         struct stat st;
         part_path(i, part, sizeof(part));
-        held += !stat(part, &st) ? (uint64_t)st.st_blocks * 512 : 0;
+        held += !fstatat(g_rt.handles.work, work_name(part), &st, AT_SYMLINK_NOFOLLOW) ? (uint64_t)st.st_blocks * 512 : 0;
         if (g_rt.v[i].size == UINT64_MAX)
             unknown = 1;
         else {
@@ -1902,17 +2016,20 @@ static int run_job(ljob_t *j) {
     char stream_mark[PATH_MAX];
     snprintf(stream_mark, sizeof(stream_mark), "%.4000s/stream", g_rt.work);
     struct stat ms;
-    if (!stat(stream_mark, &ms)) {
+    if (!fstatat(g_rt.handles.work, work_name(stream_mark), &ms, AT_SYMLINK_NOFOLLOW)) {
         /* the last run deleted files it had read: they would be needed again */
         part_path(0, part, sizeof(part));
-        if (stat(part, &ms)) {
+        if (fstatat(g_rt.handles.work, work_name(part), &ms, AT_SYMLINK_NOFOLLOW)) {
             printf("[links] %s: the files read last time were deleted, starting again\n", j->name);
-            wipe_work(g_rt.work);
-            mkdir(g_rt.work, 0777);
-            mkdir(out, 0777);
+            if (wipe_work_files(g_rt.handles.out, "clearing download output") ||
+                wipe_work_files(g_rt.handles.work, "clearing download parts")) {
+                fail_job("%s", TR("could not safely reopen the download folder",
+                                  "no se pudo volver a abrir la carpeta de descarga con seguridad"));
+                return -1;
+            }
             held = 0;
         }
-        unlink(stream_mark);
+        discard_download_file(g_rt.handles.work, stream_mark, "resetting download state");
     }
     uint64_t fb = g_host.free_bytes(scan), left = total > held ? total - held : 0;
     if (!unknown) {
@@ -1928,7 +2045,7 @@ static int run_job(ljob_t *j) {
         }
         if (fb < keep_all) {
             g_rt.stream = 1;
-            FILE *f = fopen_own_write(stream_mark);
+            FILE *f = fopen_work_write(stream_mark);
             if (f)
                 fclose(f);
             printf("[links] %s: little space, each part is deleted once extracted\n", j->name);
@@ -2039,7 +2156,8 @@ static int run_job(ljob_t *j) {
         clean_name(j->vol[0].name, base, sizeof(base));
         snprintf(name, sizeof(name), "%s%s", base, ends_with(base, ".pkg") ? "" : ".pkg");
         part_path(0, part, sizeof(part));
-        if (free_path(out, name, dst, sizeof(dst)) || rename(part, dst)) {
+        if (free_path(g_rt.handles.out, out, name, dst, sizeof(dst)) ||
+            renameat(g_rt.handles.work, work_name(part), g_rt.handles.out, work_name(dst))) {
             fail_job(TR("%s could not be renamed (%s)", "%s no se pudo renombrar (%s)"), part, strerror(errno));
             return -1;
         }
@@ -2054,8 +2172,8 @@ static int run_job(ljob_t *j) {
         fail_job("%s", err);
         return -1;
     }
-    wipe_work(g_rt.work);
-    rmdir(parent);
+    if (download_workspace(scan, j->id, 0, 1, &g_rt.handles))
+        printf("[links] job %d: could not safely clean its download folder\n", j->id);
     char took[48];
     fmt_left((double)(time(NULL) - g_job_start), took, sizeof(took));
     set_result_notify(1, 1, TR("%s was downloaded: %d pkg(s), %s in %s", "%s se descargó: %d pkg(s), %s en %s"), j->name, g_rt.npkgs,
@@ -2076,7 +2194,8 @@ static void save_queue_locked(void) {
         unlink(g_queue_path);
         return;
     }
-    FILE *f = fopen_own_write(tmp);
+    unlink(tmp);
+    FILE *f = fopen_new_state(AT_FDCWD, tmp);
     if (!f)
         return;
     for (int i = 0; i < g_njobs; i++) {
@@ -2227,27 +2346,29 @@ static void *worker(void *arg) {
         g_rt.consumed = 0;
         g_rt.err[0] = 0;
         g_rt.work[0] = 0;
+        g_rt.handles = (work_handles_t){.root = -1, .work = -1, .out = -1};
         pthread_mutex_unlock(&g_rt.mu);
         int rc;
+        char scan[PATH_MAX] = "";
         if (!v) {
             fail_job("%s", TR("no memory for the download", "no hay memoria para la descarga"));
             rc = -1;
         } else {
             memset(v, 0, sizeof(vol_t) * (size_t)run.nvol);
-            rc = run_job(&run);
+            rc = run_job(&run, scan);
         }
         if (flag_read(&g_cancel) && !flag_read(&g_quit)) {
             set_result(0, TR("%s: cancelled", "%s: cancelado"), run.name);
-            if (g_rt.work[0]) {
-                wipe_work(g_rt.work);
-                char *slash = strrchr(g_rt.work, '/');
-                if (slash) {
-                    *slash = 0;
-                    rmdir(g_rt.work); /* the hidden folder, when no other download is in it */
-                }
-            }
+            if (g_rt.work[0] && download_workspace(scan, run.id, 0, 1, &g_rt.handles))
+                printf("[links] job %d: could not safely clean its download folder\n", run.id);
         } else if (rc < 0)
             set_result_notify(0, 1, TR("%s was not downloaded: %s", "%s no se descargó: %s"), run.name, g_rt.err);
+        if (g_rt.handles.out >= 0)
+            close(g_rt.handles.out);
+        if (g_rt.handles.work >= 0)
+            close(g_rt.handles.work);
+        if (g_rt.handles.root >= 0)
+            close(g_rt.handles.root);
         pthread_mutex_lock(&g_rt.mu);
         g_rt.v = NULL;
         g_rt.job = NULL;
@@ -2739,7 +2860,7 @@ int links_cancel(int id, char *msg, size_t n) {
         snprintf(msg, n, TR("%s will stop and its files will be deleted", "%s se detendrá y se borrarán sus archivos"), name);
         return 0;
     }
-    char name[256], dest[16], scan[PATH_MAX], work[PATH_MAX];
+    char name[256], dest[16], scan[PATH_MAX];
     snprintf(name, sizeof(name), "%s", j->name);
     snprintf(dest, sizeof(dest), "%s", j->dest);
     int id_ = j->id, started = j->started;
@@ -2750,12 +2871,8 @@ int links_cancel(int id, char *msg, size_t n) {
     save_queue_locked();
     pthread_mutex_unlock(&g_mu);
     /* what a failed or cut download left */
-    if (started && !g_host.dest_dir(dest, scan, sizeof(scan))) {
-        work_dir(scan, id_, work, sizeof(work));
-        wipe_work(work);
-        snprintf(work, sizeof(work), "%.3900s/" WORK_DIR, scan);
-        rmdir(work);
-    }
+    if (started && !g_host.dest_dir(dest, scan, sizeof(scan)) && download_workspace(scan, id_, 0, 1, NULL))
+        printf("[links] job %d: could not safely clean its download folder\n", id_);
     snprintf(msg, n, TR("%s was removed from the list", "%s se quitó de la lista"), name);
     return 0;
 }
