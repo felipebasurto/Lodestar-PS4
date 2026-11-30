@@ -14,12 +14,41 @@
 /* Appends one line and forces it to disk: a record lost in a power cut would leave a pkg
  * that cannot be moved back to its name. */
 static int append_line(const char *path, const char *line) {
-    int fd = open(path, O_WRONLY | O_CREAT | O_APPEND, 0666);
+    int fd = open(path, O_RDWR | O_CREAT | O_APPEND | O_NOFOLLOW | O_NONBLOCK, 0666);
     if (fd < 0)
         return -1;
+    struct stat st;
+    int rc = fstat(fd, &st);
+    if (!rc && (!S_ISREG(st.st_mode) || st.st_nlink != 1)) {
+        errno = EINVAL;
+        rc = -1;
+    }
+    if (!rc && st.st_size) {
+        /* Keep complete records and truncate only an unterminated suffix, so a
+         * later append cannot complete a previous interrupted write. */
+        off_t end = st.st_size;
+        char buf[512];
+        while (end > 0) {
+            size_t span = end < (off_t)sizeof(buf) ? (size_t)end : sizeof(buf);
+            off_t start = end - (off_t)span;
+            ssize_t n = pread(fd, buf, span, start);
+            if (n < 0 && errno == EINTR)
+                continue;
+            if (n != (ssize_t)span) {
+                rc = -1;
+                break;
+            }
+            while (n > 0 && buf[n - 1] != '\n')
+                n--;
+            end = start + n;
+            if (n)
+                break;
+        }
+        if (!rc && end != st.st_size)
+            rc = ftruncate(fd, end);
+    }
     size_t len = strlen(line), done = 0;
-    int rc = 0;
-    while (done < len) {
+    while (!rc && done < len) {
         ssize_t n = write(fd, line + done, len - done);
         if (n < 0) {
             if (errno == EINTR)

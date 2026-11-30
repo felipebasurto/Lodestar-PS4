@@ -2655,7 +2655,7 @@ static char g_will_delete[10];
 static time_t g_will_since, g_will_report_at;
 static int g_will_report = -1; /* -1 no result yet, 0 success, 1 failure */
 static int g_will_seen_registered;
-static int g_will_mount_warned;
+static int g_will_mount_warned, g_will_state_warned;
 
 static int delete_pending_is(const char *tid) { return g_will_delete[0] && !strcmp(g_will_delete, tid); }
 
@@ -4587,21 +4587,23 @@ static int stop_requested(void) { return __atomic_load_n(&g_stop, __ATOMIC_ACQUI
 /* REG-10: persists Lodestar's own operational inventory under /data/lodestar before
  * and after registration operations, preserving titles on other drives. Never reads or
  * writes system DBs. */
-static void inventory_record_root(const char *root, const title_t *titles, const uint64_t *fps, int count,
+static int inventory_record_root(const char *root, const title_t *titles, const uint64_t *fps, int count,
                                   const char *override_pending_state) {
     if (!count)
-        return;
+        return 0;
     inv_list_t *inv = inv_alloc();
     if (!inv) {
         printf("[inv] could not allocate inventory table\n");
-        return;
+        return -1;
     }
-    (void)inv_load(inv, INV_FILE);
+    int rc = inv_load(inv, INV_FILE) < 0 ? -1 : 0;
     time_t now = time(NULL);
-    for (int i = 0; i < count; i++) {
+    for (int i = 0; !rc && i < count; i++) {
         title_info_copy_t icopy;
-        if (title_info_fp_copy(root, titles[i].tid, fps[i], &g_cfg, NULL, &icopy, NULL))
-            continue;
+        if (title_info_fp_copy(root, titles[i].tid, fps[i], &g_cfg, NULL, &icopy, NULL)) {
+            rc = -1;
+            break;
+        }
         const title_info_t *info = &icopy.info;
         inv_entry_t e;
         memset(&e, 0, sizeof(e));
@@ -4627,14 +4629,17 @@ static void inventory_record_root(const char *root, const title_t *titles, const
             st = override_pending_state;
         snprintf(e.state, sizeof(e.state), "%s", st);
         e.updated_at = (int64_t)now;
-        inv_upsert(inv, &e);
+        rc = inv_upsert(inv, &e);
     }
-    if (inv_save(inv, INV_FILE))
-        printf("[inv] could not save %s\n", INV_FILE);
+    if (!rc)
+        rc = inv_save(inv, INV_FILE);
+    if (rc)
+        printf("[inv] could not persist recovery inventory %s\n", INV_FILE);
     inv_free(inv);
+    return rc;
 }
 
-static void scan_root(const char *root, int fresh, int reconnected) {
+static void scan_root(const char *root, int fresh, int reconnected, int more_roots) {
     const char *label = root_label(root);
     int have = in_place() ? catalog_has_games(root) : has_candidates(root);
     if (!have) {
@@ -4717,10 +4722,17 @@ static void scan_root(const char *root, int fresh, int reconnected) {
             coexist_warn_once();
         }
     }
-    inventory_record_root(root, titles, fps, count,
-                          coexist_blocked && coexist_held          ? "blocked_coexist"
-                          : g_breaker.mode == BREAKER_PILOT_REQUIRED ? "pending_pilot"
-                                                                     : "pending");
+    if (inventory_record_root(root, titles, fps, count,
+                              coexist_blocked && coexist_held             ? "blocked_coexist"
+                              : g_breaker.mode == BREAKER_PILOT_REQUIRED ? "pending_pilot"
+                                                                          : "pending")) {
+        notify_kind(NOTIFY_WARN, "%s",
+                    TR("Registration paused: could not save the recovery inventory",
+                       "Registro en pausa: no se pudo guardar el inventario de recuperación"));
+        bgftscan_free(&g_bgftscan);
+        activity_clear();
+        return;
+    }
     /* the totals for a scan asked in the panel; otherwise only what changed */
     if (fresh && g_scan_manual_active && !count)
         notify_kind(NOTIFY_DRIVE, TR("%s: no PS4 games found", "%s: no se encontraron juegos de PS4"), label);
@@ -4988,15 +5000,15 @@ static void scan_root(const char *root, int fresh, int reconnected) {
         if (pilot_mode) {
             int rem = pending > ok ? pending - ok : 0;
             int bres = breaker_after_pilot(&g_breaker, dbguard_halt_active(), pilot_confirmed,
-                                           !user_app_masked(), rem);
+                                           !user_app_masked(), rem > 0 || more_roots);
             if (bres < 0) {
                 notify_kind(NOTIFY_WARN, "%s",
                             TR("Pilot registration check failed: holding remaining games to protect the system database",
                                "Falló la comprobación del juego piloto: se pausan los demás juegos para proteger la base del sistema"));
             } else if (bres > 0) {
-                notify(TR("Pilot game %s verified. Press Scan in the panel to register the remaining %d game(s).",
-                          "Juego piloto %s verificado. Pulsa Buscar en el panel para registrar los %d juego(s) restantes."),
-                       g_breaker.pilot_tid, rem);
+                notify(TR("Pilot game %s verified. Press Scan in the panel to continue registering games.",
+                          "Juego piloto %s verificado. Pulsa Buscar en el panel para continuar registrando juegos."),
+                       g_breaker.pilot_tid);
             }
             break;
         }
@@ -5285,6 +5297,16 @@ static void release_dlc_mounts(void) {
 
 static void rescan_invalidate(void);
 
+static int roots_after(int index) {
+    char root[PATH_MAX];
+    for (int i = index + 1; i < NROOTS; i++) {
+        root_path(i, root, sizeof(root));
+        if (root_present(root))
+            return 1;
+    }
+    return 0;
+}
+
 static int scan_all(int hard) {
     static int seen[NROOTS], first = 1;
     char root[PATH_MAX];
@@ -5339,7 +5361,8 @@ static int scan_all(int hard) {
             int fresh = !seen[i] || g_scan_manual_active;
             if (ready[i]) {
                 titles_file_load(i, root);
-                scan_root(root, fresh, !seen[i] && !first);
+                scan_root(root, fresh, !seen[i] && !first,
+                          g_breaker.mode == BREAKER_PILOT_REQUIRED && roots_after(i));
                 titles_file_save(root);
             }
             seen[i] = present;
@@ -5364,7 +5387,8 @@ static int scan_all(int hard) {
             int present = root_present(root);
             if (present) {
                 titles_file_load(i, root);
-                scan_root(root, !seen[i] || g_scan_manual_active, !seen[i] && !first);
+                scan_root(root, !seen[i] || g_scan_manual_active, !seen[i] && !first,
+                          g_breaker.mode == BREAKER_PILOT_REQUIRED && roots_after(i));
                 titles_file_save(root);
             }
             seen[i] = present;
@@ -5690,22 +5714,68 @@ static unsigned long long tree_size(const char *path) {
     return total;
 }
 
-/* Deletes the library folder of tid, <root>/ps4/<tid> (its game, update and add-ons) and
- * nothing else: any other path is refused. The system only reaches the pkgs read-only;
- * deleting them is PS4Mount's own job. 1 deleted, 0 refused. */
+static void delete_library_tree(int parent, const char *name, int depth) {
+    int fd = openat(parent, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
+    if (fd < 0)
+        return;
+    DIR *dir = fdopendir(fd);
+    if (!dir) {
+        close(fd);
+        return;
+    }
+    struct dirent *entry;
+    while ((entry = readdir(dir))) {
+        const char *leaf = entry->d_name;
+        if (!strcmp(leaf, ".") || !strcmp(leaf, ".."))
+            continue;
+        struct stat st;
+        if (fstatat(fd, leaf, &st, AT_SYMLINK_NOFOLLOW))
+            continue;
+        if (S_ISDIR(st.st_mode)) {
+            if (depth + 1 < PATH_MAX / 2)
+                delete_library_tree(fd, leaf, depth + 1);
+        } else if (!unlinkat(fd, leaf, 0)) {
+            printf("[clean] %s (library game deleted on the console, %lld bytes)\n",
+                   leaf, (long long)st.st_size);
+        }
+    }
+    closedir(dir);
+    if (!unlinkat(parent, name, AT_REMOVEDIR))
+        printf("[clean] %s (library game directory deleted on the console)\n", name);
+}
+
+/* A successful removal is the title's absence from the same connected library. */
 static int delete_game_files(const char *dir, const char *tid, const char *name) {
     for (int i = 0; i < NROOTS; i++) {
         char root[PATH_MAX];
         root_path(i, root, sizeof(root));
         if (!delete_target_ok(root, tid, dir))
             continue;
-        unsigned long long n = tree_size(dir);
-        rm_tree(dir);
-        printf("[delete] %s: %s deleted (%llu bytes)\n", tid, dir, n);
-        /* GB of 1024 MB, as the panel and the console's own screens count */
-        notify_kind(NOTIFY_READY, TR("%s deleted: %.1f GB freed on %s", "%s borrado: %.1f GB liberados en %s"), name,
-               (double)n / 1073741824.0, root_label(root));
-        return 1;
+        int drive = root_present(root) ? open(root, O_RDONLY | O_DIRECTORY | O_NOFOLLOW) : -1;
+        int library = drive < 0 ? -1 : openat(drive, "ps4", O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
+        int complete = 0;
+        struct stat st, before, after;
+        if (library >= 0 && !fstat(library, &before) &&
+            !fstatat(library, tid, &st, AT_SYMLINK_NOFOLLOW) && S_ISDIR(st.st_mode)) {
+            delete_library_tree(library, tid, 0);
+            char visible[PATH_MAX];
+            snprintf(visible, sizeof(visible), "%s/ps4", root);
+            complete = fstatat(library, tid, &st, AT_SYMLINK_NOFOLLOW) && errno == ENOENT &&
+                       root_present(root) && !lstat(visible, &after) &&
+                       before.st_dev == after.st_dev && before.st_ino == after.st_ino;
+        }
+        if (library >= 0)
+            close(library);
+        if (drive >= 0)
+            close(drive);
+        if (complete) {
+            notify_kind(NOTIFY_READY, TR("%s deleted from %s", "%s borrado de %s"), name, root_label(root));
+            return 1;
+        }
+        printf("[delete] %s: could not verify complete removal of %s\n", tid, dir);
+        notify_kind(NOTIFY_WARN, TR("Could not verify complete deletion of %s on %s",
+                                   "No se pudo verificar el borrado completo de %s en %s"), name, root_label(root));
+        return 0;
     }
     printf("[delete] %s: %s is not its library folder, nothing deleted\n", tid, dir);
     return 0;
@@ -5715,20 +5785,32 @@ static int delete_game_files(const char *dir, const char *tid, const char *name)
  * installed game would be, files included (Remove from library on the panel is the way
  * to take a game off the console and keep its pkgs). In-place pkgs are the user's files:
  * the game leaves the library and they stay. */
-static void title_deleted(managed_t *m) {
+static int title_deleted(managed_t *m) {
     char path[64];
-    snprintf(path, sizeof(path), STATE_DIR "/%s.src", m->tid);
-    unlink(path);
     snprintf(path, sizeof(path), STATE_DIR "/%s.removed", m->tid);
-    unlink(path);
+    if (write_file(path, m->tid, strlen(m->tid), 0666)) {
+        if (!g_will_state_warned) {
+            g_will_state_warned = 1;
+            printf("[delete] %s: could not save suppression; local delete waits\n", m->tid);
+            notify_kind(NOTIFY_WARN, TR("Could not save the removal of %s",
+                                       "No se pudo guardar la retirada de %s"), m->name);
+        }
+        return -1;
+    }
     clean_holds(m->tid, m->dlc_tids, m->ndlc_tids);
     bgft_remove(m->tid);
-    int kept = !delete_game_files(m->dir, m->tid, m->name);
-    if (kept) {
-        write_file(path, m->tid, strlen(m->tid), 0666); /* not added again until asked */
-        printf("[delete] %s: its pkg stays where it is: %s\n", m->tid, m->dir);
+    if (delete_game_files(m->dir, m->tid, m->name)) {
+        snprintf(path, sizeof(path), STATE_DIR "/%s.src", m->tid);
+        if (!unlink(path))
+            printf("[clean] %s (library files deleted)\n", path);
+        snprintf(path, sizeof(path), STATE_DIR "/%s.removed", m->tid);
+        if (!unlink(path))
+            printf("[clean] %s (library files deleted)\n", path);
+    } else {
+        printf("[delete] %s: its library files may remain in %s\n", m->tid, m->dir);
     }
     managed_mark_unused(m);
+    return 0;
 }
 
 /* PS4: "GameWillDelete(<TID>)" is the start of the system's uninstall, not proof that it
@@ -5740,7 +5822,7 @@ static void delete_pending_clear(void) {
     g_will_report_at = 0;
     g_will_report = -1;
     g_will_seen_registered = 0;
-    g_will_mount_warned = 0;
+    g_will_mount_warned = g_will_state_warned = 0;
 }
 
 static void delete_pending_begin(managed_t *m) {
@@ -5755,7 +5837,7 @@ static void delete_pending_begin(managed_t *m) {
     g_will_report_at = 0;
     g_will_report = -1;
     g_will_seen_registered = db_confirms_registered(m->tid);
-    g_will_mount_warned = 0;
+    g_will_mount_warned = g_will_state_warned = 0;
     printf("[delete] %s: user delete pending system outcome\n", m->tid);
 }
 
@@ -5779,7 +5861,8 @@ static int delete_pending_commit(void) {
         return 0;
     }
     printf("[delete] %s: system uninstall confirmed, committing local delete\n", m->tid);
-    title_deleted(m);
+    if (title_deleted(m))
+        return 0;
     delete_pending_clear();
     return 1;
 }
@@ -6278,9 +6361,10 @@ static int app_add_internal(const char *tid, char *msg, size_t cap, int manual) 
     snprintf(rm, sizeof(rm), STATE_DIR "/%s.removed", tid);
     unlink(rm);
     clear_removed_dlc_for(tid);
-    breaker_resume(&g_breaker, 0);
-    if (manual)
+    if (manual) {
+        breaker_resume(&g_breaker, 0);
         snprintf(g_manual_add_tid, sizeof(g_manual_add_tid), "%.9s", tid);
+    }
     scan_request_why(0, SCAN_TRIG_ADD);
     snprintf(msg, cap, TR("Adding %s to the library", "Añadiendo %s a la biblioteca"), tid);
     return 0;
@@ -6349,13 +6433,20 @@ static int removal_dlc_tids(const char *root, const char *tid, const managed_t *
         const catalog_t *c = drive_catalog(root);
         const cat_game_t *g = c ? catalog_game(c, tid) : NULL;
         const cat_pkg_t *list[CAT_MAX_DLC];
-        int nlist = g ? catalog_dlc_of(g_cat, c, g, list, CAT_MAX_DLC) : 0, n = 0;
-        for (int i = 0; i < nlist && n < MAX_DLC_TIDS; i++) {
+        if (!g || g->ndlc + g->nxdlc > CAT_MAX_DLC)
+            return -1;
+        int nlist = catalog_dlc_of(g_cat, c, g, list, CAT_MAX_DLC), n = 0;
+        for (int i = 0; i < nlist; i++) {
+            if (!list[i] || !is_game_id(list[i]->title_id))
+                return -1;
             int known = 0;
             for (int k = 0; k < n; k++)
                 known |= !strcmp(out[k], list[i]->title_id);
-            if (!known)
+            if (!known) {
+                if (n == MAX_DLC_TIDS)
+                    return -1;
                 snprintf(out[n++], 10, "%s", list[i]->title_id);
+            }
         }
         return n;
     }
@@ -6461,6 +6552,11 @@ int app_remove(const char *tid, char *msg, size_t cap) {
     }
     char dtids[MAX_DLC_TIDS][10];
     int ndtids = removal_dlc_tids(root, tid, m, dtids);
+    if (ndtids < 0) {
+        snprintf(msg, cap, "%s", TR("Could not verify the game's add-on folders",
+                                     "No se pudieron verificar las carpetas de DLC del juego"));
+        return -1;
+    }
     unmount_title(tid, dtids, ndtids);
     if (!title_detached(tid, dtids, ndtids)) {
         /* never let the system uninstall run while the USB content is reachable */
@@ -6558,8 +6654,10 @@ static int restore_pkg(const char *root, const char *game_dir, const char *rel, 
     char src[PATH_MAX], orig[PATH_MAX], dst[PATH_MAX], dir[PATH_MAX];
     snprintf(src, sizeof(src), "%s/%s", game_dir, rel);
     struct stat st;
-    if (stat(src, &st))
-        return 0;
+    if (lstat(src, &st))
+        return errno == ENOENT ? 0 : -1;
+    if (!S_ISREG(st.st_mode))
+        return -1;
     if (origin_find(game_dir, rel, orig, sizeof(orig))) {
         snprintf(orig, sizeof(orig), "%s", fallback);
         clean_name(orig);
@@ -6577,12 +6675,16 @@ static int restore_pkg(const char *root, const char *game_dir, const char *rel, 
         }
         *slash = '/';
     }
-    if (origin_free_path(root, orig, dst, sizeof(dst)) || rename(src, dst)) {
+    if (origin_free_path(root, orig, dst, sizeof(dst)))
+        return -1;
+    if (remember && restored_add(RESTORED_LIST, drive_rel(root, dst), (uint64_t)st.st_size)) {
+        printf("[restore] %s kept: could not persist its scan exclusion\n", src);
+        return -1;
+    }
+    if (rename(src, dst)) {
         printf("[restore] %s: %s\n", src, strerror(errno));
         return -1;
     }
-    if (remember)
-        restored_add(RESTORED_LIST, drive_rel(root, dst), (uint64_t)st.st_size);
     printf("[restore] %s -> %s\n", src, dst);
     return 1;
 }
@@ -6595,6 +6697,19 @@ static void unlink_in(const char *dir, const char *const *names) {
     }
 }
 
+static DIR *restore_open_dir(const char *path) {
+    int fd = open(path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
+    if (fd < 0)
+        return NULL;
+    DIR *dir = fdopendir(fd);
+    if (!dir) {
+        int err = errno;
+        close(fd);
+        errno = err;
+    }
+    return dir;
+}
+
 /* Moves every pkg of one game folder back and removes what PS4Mount created for it.
  * remember: they were moved back on request, so the scan leaves them alone; clear for
  * the move back that organize off does on its own, whose pkgs are used where they are.
@@ -6605,7 +6720,7 @@ static void restore_files(const char *root, const char *tid, const char *name, i
     static const char *const ac_generated[] = {"ac.json", "ac.pbm", "ac.pbm.backup", NULL};
     char game[PATH_MAX], rel[PATH_MAX], fb[PATH_MAX], sub[PATH_MAX];
     snprintf(game, sizeof(game), "%s/ps4/%s", root, tid);
-    int rc;
+    int rc, first_failure = *failed;
 #define RESTORE(r, f)                                                                                                  \
     do {                                                                                                               \
         rc = restore_pkg(root, game, r, f, remember);                                                                  \
@@ -6617,32 +6732,45 @@ static void restore_files(const char *root, const char *tid, const char *name, i
     snprintf(fb, sizeof(fb), "%s - %s - update.pkg", tid, name);
     RESTORE("patch.pkg", fb);
     snprintf(sub, sizeof(sub), "%s/replaced", game);
-    DIR *d = opendir(sub);
+    DIR *d = restore_open_dir(sub);
+    if (!d && errno != ENOENT)
+        (*failed)++;
     struct dirent *e;
-    while (d && (e = readdir(d))) {
+    while (d && (errno = 0, (e = readdir(d)))) {
         if (e->d_name[0] == '.')
             continue;
         snprintf(rel, sizeof(rel), "replaced/%s", e->d_name);
         snprintf(fb, sizeof(fb), "%s - %s - older update %s", tid, name, e->d_name);
         RESTORE(rel, fb);
     }
-    if (d)
-        closedir(d);
+    if (d) {
+        int read_error = errno;
+        *failed += closedir(d) != 0 || read_error != 0;
+    }
     rmdir(sub);
     snprintf(sub, sizeof(sub), "%s/addcont", game);
-    d = opendir(sub);
-    while (d && (e = readdir(d))) {
-        if (e->d_name[0] == '.')
+    d = restore_open_dir(sub);
+    if (!d && errno != ENOENT)
+        (*failed)++;
+    while (d && (errno = 0, (e = readdir(d)))) {
+        if (!is_game_id(e->d_name))
             continue;
         char tdir[PATH_MAX], hold[PATH_MAX];
         snprintf(tdir, sizeof(tdir), "%s/%s", sub, e->d_name);
-        DIR *l = opendir(tdir);
+        DIR *l = restore_open_dir(tdir);
+        if (!l)
+            (*failed)++;
         struct dirent *f;
-        while (l && (f = readdir(l))) {
+        while (l && (errno = 0, (f = readdir(l)))) {
             if (f->d_name[0] == '.')
                 continue;
             char ldir[PATH_MAX + 64];
             snprintf(ldir, sizeof(ldir), "%s/%s", tdir, f->d_name);
+            struct stat st;
+            if (lstat(ldir, &st) || !S_ISDIR(st.st_mode)) {
+                (*failed)++;
+                continue;
+            }
             snprintf(rel, sizeof(rel), "addcont/%s/%s/ac.pkg", e->d_name, f->d_name);
             snprintf(fb, sizeof(fb), "%s - %s - %s.pkg", e->d_name, name, f->d_name);
             RESTORE(rel, fb);
@@ -6651,23 +6779,26 @@ static void restore_files(const char *root, const char *tid, const char *name, i
             snprintf(hold, sizeof(hold), HOLD_DIR "/addcont/%s/%s", e->d_name, f->d_name);
             rm_tree(hold);
         }
-        if (l)
-            closedir(l);
+        if (l) {
+            int read_error = errno;
+            *failed += closedir(l) != 0 || read_error != 0;
+        }
         rmdir(tdir);
         snprintf(hold, sizeof(hold), HOLD_DIR "/addcont/%s", e->d_name);
         rmdir(hold); /* kept while other games still use add-ons of this title */
     }
-    if (d)
-        closedir(d);
+    if (d) {
+        int read_error = errno;
+        *failed += closedir(d) != 0 || read_error != 0;
+    }
 #undef RESTORE
     rmdir(sub);
     unlink_in(game, generated); /* written next to the pkgs by versions before 0.3.2 */
     char marker[PATH_MAX];
     snprintf(marker, sizeof(marker), "%s/" ORIGIN_FILE, game);
     char probe[PATH_MAX];
-    snprintf(probe, sizeof(probe), "%s/app.pkg", game);
-    if (!exists(probe)) /* keep the record while a pkg could not be moved */
-        unlink(marker);
+    if (*failed == first_failure && !unlink(marker))
+        printf("[clean] %s (all organized packages restored)\n", marker);
     rmdir(game);
     snprintf(probe, sizeof(probe), HOLD_DIR "/app/%s", tid);
     rm_tree(probe);
@@ -6679,27 +6810,74 @@ static void restore_files(const char *root, const char *tid, const char *name, i
 static int folder_dlc_tids(const char *game, char (*tids)[10], int max) {
     char sub[PATH_MAX];
     snprintf(sub, sizeof(sub), "%s/addcont", game);
-    DIR *d = opendir(sub);
+    DIR *d = restore_open_dir(sub);
+    if (!d)
+        return errno == ENOENT ? 0 : -1;
     int n = 0;
     struct dirent *e;
-    while (d && n < max && (e = readdir(d)))
-        if (is_game_id(e->d_name))
+    while ((errno = 0, e = readdir(d))) {
+        if (is_game_id(e->d_name)) {
+            if (n == max) {
+                closedir(d);
+                return -1;
+            }
             snprintf(tids[n++], 10, "%s", e->d_name);
-    if (d)
-        closedir(d);
-    return n;
+        }
+    }
+    int read_error = errno;
+    return closedir(d) || read_error ? -1 : n;
+}
+
+typedef enum { RESTORE_NONE, RESTORE_BASE, RESTORE_REMAINDER } restore_source_t;
+
+/* A remaining patch/DLC can only be resumed with both ownership and suppression evidence. */
+static restore_source_t restore_candidate(const char *root, const char *tid) {
+    char path[PATH_MAX];
+    struct stat st;
+    int len = snprintf(path, sizeof(path), "%s/ps4", root);
+    if (len < 0 || len >= (int)sizeof(path) || lstat(path, &st) || !S_ISDIR(st.st_mode))
+        return RESTORE_NONE;
+    len = snprintf(path, sizeof(path), "%s/ps4/%s", root, tid);
+    if (len < 0 || len >= (int)sizeof(path) || lstat(path, &st) || !S_ISDIR(st.st_mode))
+        return RESTORE_NONE;
+    if (snprintf(path + len, sizeof(path) - (size_t)len, "/app.pkg") >= (int)sizeof(path) - len)
+        return RESTORE_NONE;
+    if (!lstat(path, &st))
+        return S_ISREG(st.st_mode) ? RESTORE_BASE : RESTORE_NONE;
+    if (errno != ENOENT || !removed(tid))
+        return RESTORE_NONE;
+    if (snprintf(path + len, sizeof(path) - (size_t)len, "/" ORIGIN_FILE) >= (int)sizeof(path) - len)
+        return RESTORE_NONE;
+    return !lstat(path, &st) && S_ISREG(st.st_mode) ? RESTORE_REMAINDER : RESTORE_NONE;
+}
+
+static int restore_on_connected_drive(const char *tid) {
+    for (int i = 0; i < NROOTS; i++) {
+        char root[PATH_MAX];
+        root_path(i, root, sizeof(root));
+        if (root_present(root) && restore_candidate(root, tid))
+            return 1;
+    }
+    return 0;
 }
 
 /* Takes one game out of the library (through the system) and unmounts it. */
 static int restore_unregister(const char *root, const char *tid) {
     char game[PATH_MAX], dtids[MAX_DLC_TIDS][10];
+    restore_source_t candidate = root_present(root) ? restore_candidate(root, tid) : RESTORE_NONE;
+    if (!candidate || panel_uninstall_held(tid))
+        return -1;
     snprintf(game, sizeof(game), "%s/ps4/%s", root, tid);
     int nd = folder_dlc_tids(game, dtids, MAX_DLC_TIDS);
+    if (nd < 0)
+        return -1;
     unmount_title(tid, dtids, nd);
     if (!title_detached(tid, dtids, nd)) {
         printf("[restore] %s kept: still mounted\n", tid);
         return -1;
     }
+    if (candidate == RESTORE_REMAINDER)
+        return db_confirms_unregistered(tid) ? 0 : -1;
     char msg[256];
     if (!installed_internally(tid) && app_remove(tid, msg, sizeof(msg))) {
         printf("[restore] %s kept: %s\n", tid, msg);
@@ -6854,7 +7032,7 @@ static int restore_collect(char (*only)[10], int nonly, restore_item_t *items, i
             int wanted = !only;
             for (int k = 0; k < nonly && !wanted; k++)
                 wanted = !strcmp(only[k], e->d_name);
-            if (!wanted)
+            if (!wanted || !restore_candidate(root, e->d_name))
                 continue;
             restore_item_t *it = &items[n++];
             snprintf(it->root, sizeof(it->root), "%s", root);
@@ -6930,19 +7108,28 @@ static void run_restore(char (*only)[10], int nonly, int remember) {
     /* the uninstall events arrive late and mark the games as removed: clear that, so a
      * game added again later is not taken for one removed on the console */
     pump_events(3000);
-    for (int i = 0; i < n; i++)
-        if (restore_clear_state_ok(unregistered[i], move_failed[i]))
+    for (int i = 0; i < n; i++) {
+        int complete = restore_clear_state_ok(unregistered[i], move_failed[i]);
+        for (int j = 0; complete && j < n; j++)
+            if (j != i && !strcmp(items[i].tid, items[j].tid) &&
+                !restore_clear_state_ok(unregistered[j], move_failed[j]))
+                complete = 0;
+        if (complete)
             restore_clear_state(items[i].tid);
+    }
     scan_request_why(0, SCAN_TRIG_RESTORE);
     if (n == 1 && done)
-        notify_kind(NOTIFY_READY,
+        notify_kind(failed ? NOTIFY_WARN : NOTIFY_READY,
                     TR("%s removed from PS4: %d .pkg file(s) returned to USB (nothing deleted)%s",
                        "%s quitado de la PS4: %d .pkg devuelto(s) al USB (no se borró nada)%s"),
                     items[0].name, moved,
                     failed ? TR(", some could not be moved (see the log)", ", algunos no se pudieron mover (ver el log)")
                            : "");
+    else if (n == 1)
+        notify_kind(NOTIFY_WARN, TR("Could not restore %s (see the log)", "No se pudo restaurar %s (ver el log)"),
+                    items[0].name);
     else if (n > 1)
-        notify_kind(NOTIFY_READY,
+        notify_kind(failed || kept ? NOTIFY_WARN : NOTIFY_READY,
                     TR("%d .pkg file(s) from %d game(s) returned to USB (nothing deleted)%s%s",
                        "%d .pkg de %d juego(s) devuelto(s) al USB (no se borró nada)%s%s"),
                     moved, done,
@@ -7044,13 +7231,13 @@ int app_restore(const char *tids, char *msg, size_t cap) {
     int n = 0;
     for (const char *p = tids; *p;) {
         size_t len = strcspn(p, ",");
-        char tid[10], root[PATH_MAX];
+        char tid[10];
         if (len != 9 || !game_id_at(p)) {
             snprintf(msg, cap, "invalid title id: %.20s", p);
             return -1;
         }
         snprintf(tid, sizeof(tid), "%.9s", p);
-        if (find_root(tid, root, sizeof(root))) {
+        if (!restore_on_connected_drive(tid)) {
             snprintf(msg, cap, TR("%s is not on any connected drive", "%s no está en ninguna unidad conectada"), tid);
             return -1;
         }

@@ -727,6 +727,26 @@ static void test_origin(void) {
         CHECK(origin_find(game, "app.pkg", out, sizeof(out)) != 0);
     }
 
+    /* REST-7: reopen after a write interrupted before/after its tab and deep in its value. */
+    char torn[1200];
+    memset(torn, 'x', sizeof(torn));
+    memcpy(torn, "patch.pkg\t", sizeof("patch.pkg\t") - 1);
+    static const size_t cuts[] = {3, 10, sizeof(torn)};
+    snprintf(p, sizeof(p), "%s/" ORIGIN_FILE, game);
+    for (size_t i = 0; i < sizeof(cuts) / sizeof(cuts[0]); i++) {
+        FILE *interrupted = fopen(p, "w");
+        CHECK(interrupted != NULL);
+        if (!interrupted)
+            break;
+        CHECK(fputs("original.pkg\tkeep.pkg\n", interrupted) >= 0);
+        CHECK(fwrite(torn, 1, cuts[i], interrupted) == cuts[i] && !fclose(interrupted));
+        CHECK(!origin_add(game, "app.pkg", "base.pkg"));
+        CHECK(!origin_add(game, "patch.pkg", "update.pkg"));
+        CHECK(!origin_find(game, "original.pkg", out, sizeof(out)) && !strcmp(out, "keep.pkg"));
+        CHECK(!origin_find(game, "app.pkg", out, sizeof(out)) && !strcmp(out, "base.pkg"));
+        CHECK(!origin_find(game, "patch.pkg", out, sizeof(out)) && !strcmp(out, "update.pkg"));
+    }
+
     /* P4N-25: add-on delivery decision (pure 0x1c installs via BGFT even in external mode). */
     const uint64_t cap = 256ull << 20;
     CHECK(dlc_should_install(1, 0, 0, 720896, cap, 0) == 1);      /* external + pure 0x1c -> BGFT */

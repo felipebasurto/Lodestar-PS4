@@ -1923,7 +1923,7 @@ static ljob_t *find_locked(int id) {
     return NULL;
 }
 
-static void save_queue_locked(void);
+static int save_queue_locked(void);
 
 /* 0 done; 1 to be kept for later (PS4Mount stopping); -1 failed (g_rt.err says why). */
 static int run_job(ljob_t *j, char scan[PATH_MAX]) {
@@ -2187,17 +2187,28 @@ static int run_job(ljob_t *j, char scan[PATH_MAX]) {
 
 /* links_queue.txt: a "job" line per download and a "link" line per file of it, tabs
  * between the fields (none of them holds a tab or a line break). */
-static void save_queue_locked(void) {
-    char tmp[PATH_MAX + 8];
-    snprintf(tmp, sizeof(tmp), "%s.tmp", g_queue_path);
+static int save_queue_locked(void) {
     if (!g_njobs) {
-        unlink(g_queue_path);
-        return;
+        if (!unlink(g_queue_path)) {
+            printf("[clean] %s (download queue empty)\n", g_queue_path);
+            return 0;
+        }
+        return errno == ENOENT ? 0 : -1;
     }
-    unlink(tmp);
-    FILE *f = fopen_new_state(AT_FDCWD, tmp);
-    if (!f)
-        return;
+    char tmp[PATH_MAX + 16];
+    int len = snprintf(tmp, sizeof(tmp), "%s.tmp.XXXXXX", g_queue_path);
+    if (len < 0 || (size_t)len >= sizeof(tmp))
+        return -1;
+    int fd = mkstemp(tmp);
+    if (fd < 0)
+        return -1;
+    FILE *f = fdopen(fd, "w");
+    if (!f) {
+        close(fd);
+        if (!unlink(tmp))
+            printf("[clean] %s (download queue snapshot could not be opened)\n", tmp);
+        return -1;
+    }
     for (int i = 0; i < g_njobs; i++) {
         const ljob_t *j = &g_jobs[i];
         /* the error can carry archive-controlled text: no tab or newline in the queue file */
@@ -2219,11 +2230,14 @@ static void save_queue_locked(void) {
         for (int k = 0; k < j->nvol; k++)
             fprintf(f, "link\t%d\t%s\t%s\n", j->vol[k].named, j->vol[k].name, j->vol[k].url);
     }
-    int ok = !ferror(f);
-    if (fclose(f) || !ok)
-        unlink(tmp);
-    else
-        rename(tmp, g_queue_path);
+    int rc = ferror(f) || fflush(f) || fsync(fd) ? -1 : 0;
+    if (fclose(f))
+        rc = -1;
+    if (!rc && !rename(tmp, g_queue_path))
+        return 0;
+    if (!unlink(tmp))
+        printf("[clean] %s (failed download queue snapshot)\n", tmp);
+    return -1;
 }
 
 /* The next field of a line (tabs between them). */
@@ -2828,7 +2842,15 @@ int links_add(const char *text, const char *dest, const char *password, char *ms
         g_jobs[g_njobs++] = add[i];
         added++;
     }
-    save_queue_locked();
+    if (added && save_queue_locked()) {
+        for (int i = 0; i < added; i++)
+            free_job(&g_jobs[--g_njobs]);
+        g_next_id -= added;
+        pthread_mutex_unlock(&g_mu);
+        printf("[links] submission refused: could not persist download queue\n");
+        snprintf(msg, n, "%s", TR("Could not save the download queue", "No se pudo guardar la cola de descargas"));
+        return -1;
+    }
     pthread_cond_signal(&g_cv);
     pthread_mutex_unlock(&g_mu);
     if (!added)

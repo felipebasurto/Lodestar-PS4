@@ -33,7 +33,10 @@ Source: restore audit 2026-11-25.
 fail. A title kept in the library keeps its `.src`, `.removed`, retry and BGFT state. A title whose system
 entry was removed but whose files could not all move keeps the `.removed` suppression marker so the next scan
 cannot silently re-register the leftovers; the user can add it again explicitly after inspecting the log.
-Cleanup of one restored title never clears state for another title.
+Cleanup of one restored title never clears state for another title. If a title appears on multiple
+drives in the same request, keep its suppression until all its selected copies have completed. An explicit restore can resume
+a partially moved title with origin and suppression evidence on a connected drive after a fresh
+database read confirms it is already unregistered and all its mounts are detached.
 Check: test (data-loss ordering). Test: `test/unit.c` › `test_restore_plan`.
 Source: restore audit 2026-11-25.
 
@@ -61,8 +64,11 @@ Check: read. Source: AI-WORKFLOW.md rule 2.
 `origin.txt` and `restored.txt` are recovery evidence. Appends must survive short writes and `EINTR`,
 and write/`fsync`/`close` failures must propagate instead of reporting success. Readers trust only complete
 newline-terminated lines: a torn final line left by a crash or power cut is ignored, never restoration or
-suppression evidence.
-Check: test (data-loss ordering and crash durability). Test: `test/unit.c` › `test_origin`.
+suppression evidence. An append discards the torn suffix before writing a fresh record.
+If any package move fails, retain the title’s origin file. On explicit restore, persist the exclusion for
+the selected destination before moving the package. A failed exclusion write leaves the package in place.
+Check: test (data-loss ordering and crash durability). Tests: `test/unit.c` › `test_origin` and
+`test/restore_io_test.py`.
 Source: restore evidence durability audit 2026-11-29.
 
 ### REST-8: replacing an active update preserves every archived version

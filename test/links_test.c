@@ -1392,6 +1392,23 @@ int main(int argc, char **argv) {
     CHECK(work_gone());
     CHECK(!links_active());
 
+    printf("== queue persistence is required before accepting links\n");
+    snprintf(p, sizeof(p), "%s/links_queue.txt", g_state);
+    char state_off[600];
+    snprintf(state_off, sizeof(state_off), "%s.off", g_state);
+    CHECK(rename(g_state, state_off) == 0);
+    url(u, sizeof(u), "f", "absent.pkg");
+    CHECK(add(u, msg, sizeof(msg)) != 0 && strstr(msg, "save the download queue"));
+    status();
+    CHECK(njobs() == 0);
+    CHECK(rename(state_off, g_state) == 0);
+    CHECK(mkdir(p, 0777) == 0); /* atomic rename cannot replace a directory */
+    url(u, sizeof(u), "f", "absent.pkg");
+    CHECK(add(u, msg, sizeof(msg)) != 0);
+    status();
+    CHECK(njobs() == 0);
+    CHECK(rmdir(p) == 0);
+
     links_stop();
     char cmd[600];
     snprintf(cmd, sizeof(cmd), "rm -rf '%s'", base);

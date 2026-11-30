@@ -15,8 +15,12 @@ not a glitch; it is user data loss or a library that can never be freed.
 The delete path must be exactly the library folder of the same valid title id under one scanned root.
 A trailing slash, case variation, in-place pkg path, foreign root, invalid title id, or parent path is refused.
 The folder goes whole: the game, its update, its add-ons and any other file in it, whoever put it there.
-Check: test for the path (keep bar 2: data loss), `test/unit.c` › `test_delete_target`; read for the
-whole-folder removal (`delete_game_files`). Source: AI-WORKFLOW.md rule 2; user (2026-11-26: deleting a game
+Only confirmed absence on a still-present root is reported as a completed local deletion. A partial or
+unverified cleanup keeps the suppression marker and source evidence and reports a warning. Persist
+the suppression marker before starting file deletion. Logical sizes before attempting the
+operation are not bytes freed and are not reported as such.
+Check: test (keep bar 2: data loss), `test/unit.c` › `test_delete_target` and
+`test/delete_integration_test.py` for filesystem outcomes and suppression. Source: AI-WORKFLOW.md rule 2; user (2026-11-26: deleting a game
 deletes its whole folder).
 
 ### DEL-2: in-place user packages are never deleted by the console-delete path
@@ -53,6 +57,7 @@ only when the worker returns and a fresh database read confirms the result. Appl
 when the worker returns within the request deadline. If either cannot be verified,
 keep the marker and source ownership evidence. A daemon reload alone never clears an unresolved marker.
 When no live managed record exists, removal also requires a connected root to resolve add-on targets.
+An unreadable or incomplete list of mounted add-on title IDs prevents removal.
 Check: test (keep bar 2: data loss/security). Test: `test/unit.c` › `test_remove_admission`. Source: delete audit
 2026-11-25.
 

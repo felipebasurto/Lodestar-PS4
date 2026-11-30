@@ -106,6 +106,10 @@ int inv_load(inv_list_t *list, const char *path) {
     char line[1536];
     while (fgets(line, sizeof(line), f)) {
         size_t len = strlen(line);
+        if (!len || line[len - 1] != '\n') {
+            fclose(f);
+            return -1;
+        }
         while (len > 0 && (line[len - 1] == '\n' || line[len - 1] == '\r'))
             line[--len] = '\0';
         if (len == 0 || line[0] == '#') continue;
@@ -121,7 +125,10 @@ int inv_load(inv_list_t *list, const char *path) {
         char *f_dlcm = next_tab(&p);
         char *f_state = next_tab(&p);
         char *f_ts = next_tab(&p);
-        if (!f_tid || !f_src || !f_mode || !f_state) continue;
+        if (!f_tid || !*f_tid || !f_src || !f_mode || !f_state) {
+            fclose(f);
+            return -1;
+        }
 
         inv_entry_t e;
         memset(&e, 0, sizeof(e));
@@ -135,20 +142,32 @@ int inv_load(inv_list_t *list, const char *path) {
         if (f_dlcm) snprintf(e.dlc_mode, sizeof(e.dlc_mode), "%s", f_dlcm);
         snprintf(e.state, sizeof(e.state), "%s", f_state);
         if (f_ts) e.updated_at = strtoll(f_ts, NULL, 10);
-        inv_upsert(list, &e);
+        if (inv_upsert(list, &e)) {
+            fclose(f);
+            return -1;
+        }
     }
-    fclose(f);
-    return list->count;
+    int bad = ferror(f);
+    if (fclose(f))
+        bad = 1;
+    return bad ? -1 : list->count;
 }
 
 int inv_save(const inv_list_t *list, const char *path) {
     if (!list || path_is_system_db(path)) return -1;
     char tmp[1100];
-    int tn = snprintf(tmp, sizeof(tmp), "%s.tmp", path);
+    int tn = snprintf(tmp, sizeof(tmp), "%s.tmp.XXXXXX", path);
     if (tn <= 0 || (size_t)tn >= sizeof(tmp)) return -1;
 
-    FILE *f = fopen(tmp, "w");
-    if (!f) return -1;
+    int fd = mkstemp(tmp);
+    if (fd < 0) return -1;
+    FILE *f = fdopen(fd, "w");
+    if (!f) {
+        close(fd);
+        if (!unlink(tmp))
+            printf("[clean] %s (inventory snapshot could not be opened)\n", tmp);
+        return -1;
+    }
 
     int ok = fprintf(f, "# lodestar-inventory v1\n"
                         "# title_id\tsource\tmount_mode\tgame_ver\teffective_ver\t"
@@ -162,11 +181,12 @@ int inv_save(const inv_list_t *list, const char *path) {
             ok = 0;
     }
     if (fflush(f) != 0) ok = 0;
-    if (ok) (void)fsync(fileno(f));
+    if (ok && fsync(fileno(f))) ok = 0;
     if (fclose(f) != 0) ok = 0;
 
     if (!ok || rename(tmp, path) != 0) {
-        unlink(tmp);
+        if (!unlink(tmp))
+            printf("[clean] %s (inventory snapshot could not be published)\n", tmp);
         return -1;
     }
     return 0;

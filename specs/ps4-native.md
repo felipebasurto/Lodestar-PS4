@@ -100,8 +100,11 @@ Check: read. Source: user request 2026-11-25.
 ### P4N-10: transfers are atomic, resumable and observable
 Every pkg transfer writes a temporary file, validates header/category/size as soon as possible, completes
 close/write validation, and renames only after success. Partial state is either resumable or collected by a
-logged retention rule; active transfers are never cleaned.
-Check: test (existing upload/links integration tests). Source: existing transfer design and rewrite.
+logged retention rule; active transfers are never cleaned. A links submission is accepted only after the
+queue snapshot has been written, flushed and replaced. A failed save leaves the job unqueued and the
+extension keeps the browser download.
+Check: test (upload, links, extension and persistence failure integration tests).
+Source: existing transfer design and rewrite.
 
 ### P4N-11: library scale is explicit
 The payload supports up to 768 titles and 64 scan folders per drive, bounded by fixed memory. When input

@@ -100,10 +100,12 @@ title). On a first start after settings are saved, or after a configuration/stor
 registration to at most one pilot title and validates post-registration state (no corruption
 latch, fresh `db_confirms_registered` for the pilot title, and `/user/app` proven unmasked).
 If validation fails, the breaker trips and halts further registration. If validation succeeds
-and more titles remain pending, Lodestar holds the remaining titles until explicit user
+and more titles remain pending, or there is another connected root still to examine, Lodestar holds
+the remaining titles until explicit user
 continuation (such as a manual scan or explicit add) rather than bulk-registering unattended.
+An internal re-add after a launch failure cannot resume the breaker.
 Check: test (keep bar 2: data loss; keep bar 3: ordering; keep bar 5: real hardware
-regression). Test: `test/dbguard_test.c`; compile boundary `test/sdkcheck.sh`.
+regression). Tests: `test/dbguard_test.c` and `test/delete_integration_test.py`; compile boundary `test/sdkcheck.sh`.
 Source: firmware 14.00 Lodestar 3.1.0-rc.3 incident (120 s timeout auto-saved defaults and
 registered ~20 titles in 4 batches while the panel app was crashing and `app.db-corrupt` was set).
 
@@ -129,8 +131,9 @@ Before registration operations, Lodestar atomically writes its own operational i
 effective versions, patch/add-on metadata, and operational state. Entries for titles on
 disconnected drives are preserved across scans. This file lives strictly under `/data/lodestar`
 and never copies, reads for writeback, or writes any system database under `/system_data/priv/mms/`.
+A failed load, update, flush or replacement blocks registration for that root on that pass.
 Check: test (keep bar 1: external file format; keep bar 2: recovery/data safety). Test:
-`test/dbguard_test.c`; compile boundary `test/sdkcheck.sh`.
+`test/dbguard_test.c` and `test/persistence_failures_test.py`; compile boundary `test/sdkcheck.sh`.
 Source: post-rebuild recovery requirement after firmware 14.00 database rebuild.
 
 ### REG-11: open-app detection, param.sfo checks and version-mismatch re-add fail closed
