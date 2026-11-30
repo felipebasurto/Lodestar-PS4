@@ -426,12 +426,12 @@ function startRestore(size, body) {
 function restorable(g) { return g.state !== 'internal' && g.state !== 'offline' && !g.in_place; }
 function actions(g, page) {
   var act = '';
-  if (g.state === 'removed') act = '<button class="primary" data-a="mount" data-t="' + g.title_id + '">' + t('Add to library') + '</button>';
+  if (g.state === 'removed' && !g.restore_pending) act = '<button class="primary" data-a="mount" data-t="' + g.title_id + '">' + t('Add to library') + '</button>';
   else if (g.state === 'ready' || g.state === 'restart') act = '<button class="danger" data-a="unmount" data-t="' + g.title_id + '">' + t('Remove from library') + '</button>';
   else if (g.state === 'running') act = '<button disabled>' + t('Close the game to remove it') + '</button>';
   if (page && restorable(g)) /* the pkgs of an absent drive cannot move */
-    act += '<button data-a="restore" data-t="' + g.title_id + '">' + t('Restore original files') + '</button>' +
-      '<div class="meta" style="flex-basis:100%">' + t('Takes the game off the console and puts its pkgs back where they were, with the names they had. Nothing is deleted.') + '</div>';
+    act += '<button data-a="restore" data-t="' + g.title_id + '">' + (g.restore_pending ? t('Retry restore') : t('Restore original files')) + '</button>' +
+      (g.restore_pending ? '' : '<div class="meta" style="flex-basis:100%">' + t('Takes the game off the console and puts its pkgs back where they were, with the names they had. Nothing is deleted.') + '</div>');
   if (busy[g.title_id]) act = '<button disabled>' + t('Please wait…') + '</button>';
   return act;
 }

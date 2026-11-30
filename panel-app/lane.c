@@ -7,7 +7,7 @@ int lane_in_section(const game *g, enum section section) {
     if (section == SECTION_RUNNING)
         return g->state == RUNNING;
     if (section == SECTION_NEEDS)
-        return g->state == RESTART || g->state == PENDING || g->state == OFFLINE || g->state == DUPLICATE ||
+        return g->restore_pending || g->state == RESTART || g->state == PENDING || g->state == OFFLINE || g->state == DUPLICATE ||
                g->state == UNKNOWN;
     return 1;
 }
@@ -16,6 +16,11 @@ int available_actions(const game *g, int online, enum action out[2]) {
     int count = 0;
     if (!g || !online)
         return 0;
+    if (g->restore_pending) {
+        if (!g->in_place && g->state == REMOVED)
+            out[count++] = RESTORE;
+        return count;
+    }
     if (g->state == REMOVED)
         out[count++] = ADD;
     if (g->state == READY || g->state == RESTART)

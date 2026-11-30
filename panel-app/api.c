@@ -377,6 +377,7 @@ int api_library(const response *res, library *out) {
         g->bytes = jv_get_int(row, "size", 0);
         g->dlc = jv_get_int(row, "dlc", 0);
         g->in_place = boolean(row, "in_place", 1);
+        g->restore_pending = boolean(row, "restore_pending", 0);
         out->count++;
     }
     return 0;

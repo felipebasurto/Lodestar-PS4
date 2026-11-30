@@ -84,7 +84,8 @@ Source: delete audit 2026-11-25; unbound-uninstall hazard fix (`hazards/system-s
 ### DEL-7: removal retention is scoped to the title the user action names
 A base `<TID>.removed` marker suppresses automatic registration until the title is explicitly added again,
 restored, or its drive reconnects with that title present. Reconnection is treated as intent only for titles observed on
-that drive, preserving the existing “connect it back to use it” contract. An add-on `<CONTENT_ID>.removed`
+that drive, preserving the existing “connect it back to use it” contract. A pending explicit restore
+keeps its suppression when the drive reconnects (REST-9). An add-on `<CONTENT_ID>.removed`
 marker suppresses only that add-on. It may be cleared only for the title embedded in the content id when that
 same title is added, restored, or observed on a reconnected drive; an unrelated drive, game or restore never
 clears it. Marker filenames are external state input and must validate as exactly `<TID>.removed` or

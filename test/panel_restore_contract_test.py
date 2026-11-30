@@ -31,6 +31,7 @@ COMMON = r"""
 #define NOTIFY_WARN 1
 #define NOTIFY_READY 2
 #define RESTORED_LIST "restored.txt"
+#define STATE_DIR "."
 #define SCAN_TRIG_RESTORE 1
 #define NROOTS 3
 #define MAX_TITLES 3
@@ -89,6 +90,12 @@ static void pump_events(int ms) { (void)ms; }
 static int restore_unregister(const char *root, const char *tid) { (void)root; (void)tid; return 0; }
 static void restore_clear_state(const char *tid) { (void)tid; }
 static int only_internal_moved;
+static int write_file(const char *path, const void *data, size_t len, mode_t mode) {
+    (void)mode;
+    FILE *f = fopen(path, "w");
+    assert(f && fwrite(data, 1, len, f) == len);
+    return fclose(f);
+}
 static void restore_files(const char *root, const char *tid, const char *name, int *moved, int *failed, int remember) {
     (void)tid; (void)name; (void)remember;
     if (only_internal_moved && strcmp(root, "/data")) (*failed)++;
@@ -147,7 +154,13 @@ int main(void) {
         only_internal_moved = 1;
         run_restore(NULL, 0, 1);
         assert(strstr(last_notice, internal) && !strstr(last_notice, "usb0"));
+        assert(access("CUSA00001.restore", F_OK) && !access("CUSA00002.restore", F_OK));
+        game g = {.state = REMOVED, .restore_pending = 1};
+        enum action actions[2];
+        assert(available_actions(&g, 1, actions) == 1 && actions[0] == RESTORE);
         only_internal_moved = 0;
+        run_restore(NULL, 0, 1);
+        assert(access("CUSA00002.restore", F_OK));
     }
     put("pending.pkg");
     snprintf(g_inst_path, sizeof(g_inst_path), "pending.pkg");
@@ -177,7 +190,8 @@ int main(void) {
 parts = [
     COMMON, RESTORE_TYPES, COLLECT,
     *(extract(MAIN, name) for name in ("foreground_user_id", "install_received", "app_restored_forget",
-                                      "root_label", "restore_destinations", "run_restore")),
+                                      "root_label", "restore_pending_path", "restore_track", "restore_untrack",
+                                      "restore_destinations", "run_restore")),
     *(extract(VIEW, name) for name in ("action_name", "format_activity_line")),
     CASES,
 ]
@@ -187,5 +201,5 @@ with tempfile.TemporaryDirectory() as tmp:
     src.write_text("\n".join(parts))
     exe = directory / "test"
     subprocess.run([os.environ.get("CC", "cc"), "-I", ROOT / "src", "-I", ROOT / "panel-app",
-                    src, "-pthread", "-o", exe], check=True)
+                    src, ROOT / "panel-app/lane.c", "-pthread", "-o", exe], check=True)
     subprocess.run([exe], cwd=directory, check=True)

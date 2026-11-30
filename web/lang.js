@@ -68,6 +68,7 @@ var LANGS = {
     'System database flagged as damaged: do not keep registering; restart/recover before continuing':
       'Base del sistema marcada como dañada: no sigas registrando; reinicia/recupera antes de continuar',
     'Language': 'Idioma',
+    'Retry restore': 'Reintentar restauración',
     'Restore original files': 'Restaurar archivos originales',
     'Takes games off the console and puts their pkgs (game, update and add-ons) back where they were, with the names they had. Nothing is deleted. The open game is closed first.':
       'Quita juegos de la consola y vuelve a dejar sus pkgs (juego, actualización y DLC) donde estaban, con el nombre que tenían. No se borra nada. Antes se cierra el juego abierto.',

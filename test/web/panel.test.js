@@ -193,6 +193,18 @@ function tKeys(file) {
   ok(d.querySelector('#grid [data-a="restore"]') === null, 'restoring original files is not on the cards');
   w.showGame('CUSA28732');
   ok(d.querySelector('#g-actions [data-a="restore"]') !== null && d.getElementById('g-actions').textContent.includes('Restore original files'), 'a game page offers restoring its original files');
+  {
+    const game = GAMES.find((g) => g.title_id === 'CUSA28732');
+    const previous = game.state;
+    game.state = 'removed'; game.restore_pending = true;
+    w.load(); await tick(); await tick();
+    w.showGame(game.title_id);
+    const action = d.querySelector('#g-actions [data-a="restore"]');
+    ok(action && action.textContent === 'Retry restore' && !d.querySelector('#g-actions [data-a="mount"]'),
+      'a partial restore offers retry and keeps Add off');
+    game.state = previous; delete game.restore_pending;
+    w.load(); await tick(); await tick();
+  }
   w.showGame('CUSA00190');
   ok(d.querySelector('#g-actions [data-a="restore"]') === null, 'not for a game installed on the console');
   w.showGame('CUSA41712');
@@ -741,6 +753,18 @@ function tKeys(file) {
     'legacy a cover opens the game page');
   ok(d.querySelector('#g-actions [data-a="restore"][data-t="CUSA00791"]') !== null &&
     d.getElementById('g-actions').textContent.includes('Nothing is deleted'), 'legacy game page offers restoring original files');
+  {
+    const game = GAMES.find((g) => g.title_id === 'CUSA00791');
+    const previous = game.state;
+    game.state = 'removed'; game.restore_pending = true;
+    w.load(); await tick(); await tick();
+    w.showGame(game.title_id);
+    const action = d.querySelector('#g-actions [data-a="restore"]');
+    ok(action && action.textContent === 'Retry restore' && !d.querySelector('#g-actions [data-a="mount"]'),
+      'a partial restore offers retry and keeps Add off');
+    game.state = previous; delete game.restore_pending;
+    w.load(); await tick(); await tick();
+  }
   w.showGame('CUSA00190');
   ok(d.querySelector('#g-actions [data-a="restore"]') === null, 'legacy not for a game installed on the console');
   w.showGame('CUSA41712');

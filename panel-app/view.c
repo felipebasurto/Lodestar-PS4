@@ -179,7 +179,9 @@ static void verbs(const panel_view *v, canvas c, const game *g, int x, int y, in
     for (int i = 0; i < n; i++, y += 52) {
         int chosen = v->holding == actions[i];
         face(c, x + 18, y - 10, actions[i] == RESTORE ? SQUARE : CROSS);
-        (chosen ? bold : text)(c, x + 48, y, width - 48, 32, chosen ? ORANGE : WHITE, action_name(v, actions[i]));
+        const char *label = g->restore_pending && actions[i] == RESTORE
+                                ? tr(v, "Retry restore", "Reintentar restauración") : action_name(v, actions[i]);
+        (chosen ? bold : text)(c, x + 48, y, width - 48, 32, chosen ? ORANGE : WHITE, label);
     }
     if (!n && g->state == RUNNING) {
         text(c, x, y, width, 28, MUTED, tr(v, "Close the game to remove it", "Cierra el juego para quitarlo"));
@@ -278,6 +280,7 @@ int panel_compute_library_slots(const panel_view *v, panel_slot_span out[PANEL_V
             s.left_x1 = 296 + w + 28;
             if (s.left_x1 > 1314) s.left_x1 = 1314;
             s.verbs_sig = ((int)g->state << 8) | ((g->in_place ? 1 : 0) << 5) |
+                          ((g->restore_pending ? 1 : 0) << 6) |
                           ((v->online ? 1 : 0) << 4) | (int)v->holding;
         } else {
             int w = text_width(40, title);
@@ -579,7 +582,7 @@ static void show_detail(const panel_view *v, canvas c) {
     verbs(v, c, g, 548, 710, 700, 0);
     if (v->holding)
         draw_hold_bar(c, 548, 860, 700, v->held);
-    if (!g->in_place && g->state != INTERNAL && g->state != OFFLINE && g->state != RUNNING) {
+    if (!g->restore_pending && !g->in_place && g->state != INTERNAL && g->state != OFFLINE && g->state != RUNNING) {
         snprintf(buffer, sizeof(buffer), tr(v, "Square removes the game and returns the .pkg files to %s.",
                                            "Cuadrado quita el juego y devuelve sus .pkg a %s."),
                  *g->storage ? g->storage : tr(v, "the source drive", "la unidad de origen"));

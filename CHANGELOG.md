@@ -2,6 +2,28 @@
 
 Lodestar (PS4Mount PS4 before 2.0.0) began as a PS4-only port of [PS4Mount](https://github.com/gasb07/ps4mount) by gasb07 (PS5); its versions start again at 0.1.0. The history of the original is in its project and in this repository's git history.
 
+## 3.1.0-rc.7
+
+**Release candidate.** Restore retries remain available in the game details when a patch or an add-on could not be moved back, even after the base package has returned. Restore progress identifies the storage drive.
+
+- Game mounts stay off while a delete is pending or console events cannot establish a safe screen. The first registration pilot is shared across connected drives, and registration waits for the recovery inventory to be saved.
+- Replacing several updates in one second preserves each version and its origin. Interrupted origin records are repaired before appending, and restored packages stay excluded from automatic adoption.
+- Download cleanup stays inside its verified workspace. Lodestar confirms downloads to the browser only after publishing the queue. The SFO, catalog and HTTP readers reject damaged metadata and framing.
+- BGFT uses a verified foreground user. When verification fails, the pending package waits during the current payload run.
+
+**Console verification pending.** Before wider use, test the native panel and a real game after restarting PS4 14.00, then check delete protection and a partial restore from internal storage and USB.
+
+**Español**
+
+**Candidata de prueba.** Si un parche o DLC queda pendiente al restaurar, la ficha conserva la acción de reintento aunque la base ya se haya devuelto. El progreso identifica la unidad de destino.
+
+- Los montajes quedan en pausa mientras se verifica un borrado o faltan eventos de consola para confirmar una pantalla segura. El primer piloto se comparte entre las unidades conectadas y el registro espera a que se guarde el inventario de recuperación.
+- Al sustituir varios parches en el mismo segundo se conserva cada versión y su origen. Los registros incompletos se reparan antes de añadir datos y los paquetes devueltos quedan excluidos del escaneo de adopción.
+- La limpieza de descargas se limita a su carpeta verificada. Lodestar confirma al navegador después de guardar la cola. Los lectores SFO, de catálogo y HTTP rechazan datos dañados.
+- BGFT exige un usuario de primer plano verificado. Si falla la verificación, el paquete recibido queda en espera durante la ejecución actual.
+
+**Validación en consola pendiente.** Antes de ampliar las pruebas, reinicia una PS4 14.00, abre el panel nativo, arranca un juego y comprueba la protección de borrado y un reintento parcial en almacenamiento interno y USB.
+
 ## 3.1.0-rc.6
 
 **Test release.** Native PS4 panel polish (stop payload, in-app log viewer, re-adding returned games, clearer notifications and a radial L2 wheel), immediate USB hot-plug scans, license-only DLC installation, and a deep safety hardening pass over PKG parsing, caches, downloads, uploads, HTTP framing, recovery evidence and filesystem boundaries. Host, sanitizer, SDK, browser, fuzz and panel-renderer verification pass; install it only if you are comfortable testing release candidates.

@@ -80,14 +80,17 @@ recoverable with its origin under `replaced/`.
 Check: test (data integrity). Test: `test/restore_io_test.py`.
 Source: audit finding 02.
 
+### REST-9: an interrupted explicit restore remains visible and retryable
+
+After removal succeeds and before file moves, persist per-title retry evidence. As long as the connected
+library has remaining files and the title is suppressed, the panel shows the title and a retry action even
+if its base package has already returned. A retry uses the same detach and database confirmation as any
+explicit restore. After all selected copies complete, clear the retry evidence and remove the retry action.
+Check: test (data-loss ordering and public panel behavior). Tests: `test/panel_restore_contract_test.py`
+and `test/web/panel.test.js`. Source: issue #9.
+
 ## Non-goals
 
 - Restoring system-installed titles by uninstalling the internal copy.
 - Rolling back a successful system uninstall because a later file move failed.
 - Treating a partial file move as proof that all files were restored.
-
-## Open questions
-
-- Whether the panel should surface partial-move failures as a per-title repair action instead of requiring
-  the user to read the log and explicitly add/retry. Hardware behavior and user experience need evidence
-  before changing that contract.

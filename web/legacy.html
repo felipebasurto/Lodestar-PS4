@@ -272,12 +272,12 @@ function fillGame(tid) {
   if (!g) return false;
   $('g-art').style.backgroundImage = 'url(/pic/' + tid + '),url(/icon/' + tid + ')';
   $('g-name').textContent = g.name;
-  if (g.state === 'removed') act = '<button class="primary" data-a="mount" data-t="' + tid + '">' + t('Add to library') + '</button>';
+  if (g.state === 'removed' && !g.restore_pending) act = '<button class="primary" data-a="mount" data-t="' + tid + '">' + t('Add to library') + '</button>';
   else if (g.state === 'ready' || g.state === 'restart') act = '<button class="danger" data-a="unmount" data-t="' + tid + '">' + t('Remove from library') + '</button>';
   else if (g.state === 'running') act = '<button disabled>' + t('Close the game to remove it') + '</button>';
   if (restorable(g)) /* the pkgs of an absent drive cannot move */
-    act += '<button data-a="restore" data-t="' + tid + '">' + t('Restore original files') + '</button>' +
-      '<p class="meta">' + t('Takes the game off the console and puts its pkgs back where they were, with the names they had. Nothing is deleted.') + '</p>';
+    act += '<button data-a="restore" data-t="' + tid + '">' + (g.restore_pending ? t('Retry restore') : t('Restore original files')) + '</button>' +
+      (g.restore_pending ? '' : '<p class="meta">' + t('Takes the game off the console and puts its pkgs back where they were, with the names they had. Nothing is deleted.') + '</p>');
   if (busy[tid]) act = '<button disabled>' + t('Please wait...') + '</button>';
   var info = (g.state !== 'ready' ? '<p class="badge b-' + esc(g.state) + '">' + esc(label(g.state)) + '</p>' : '') +
     '<p class="meta">' + esc(tid) + (g.version ? ' · v' + esc(g.version) : '') + (g.has_patch ? t(' (with update)') : '') +

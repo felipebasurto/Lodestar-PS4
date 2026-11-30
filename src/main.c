@@ -4495,6 +4495,7 @@ static void clear_removed_dlc_for(const char *tid) {
     clear_removed_dlc_tids(one, 1);
 }
 
+static int restore_pending(const char *tid);
 static int readd_queue(const char *tid, const char *why);
 
 /* WEBAPI-4 boundary: upload and links threads request scans here; the scan itself
@@ -4640,7 +4641,7 @@ static void scan_root(const char *root, int fresh, int reconnected, int more_roo
         if (title_info_fp_copy(root, tid, fp, &g_cfg, NULL, &icopy, g_scan_m.active ? &g_scan_m.fp : NULL))
             continue;
         const title_info_t *info = &icopy.info;
-        if (reconnected) {
+        if (reconnected && !restore_pending(tid)) {
             char rm[64];
             snprintf(rm, sizeof(rm), STATE_DIR "/%s.removed", tid);
             unlink(rm); /* reconnecting the USB drive brings removed games back */
@@ -6104,6 +6105,40 @@ static void app_status_state_json(buf_t *out) {
     notices_json(out, 5);
 }
 
+typedef enum { RESTORE_NONE, RESTORE_BASE, RESTORE_REMAINDER } restore_source_t;
+static restore_source_t restore_candidate(const char *root, const char *tid);
+
+static void restore_pending_path(char path[64], const char *tid) {
+    snprintf(path, 64, STATE_DIR "/%s.restore", tid);
+}
+
+static int restore_pending(const char *tid) {
+    char path[64];
+    restore_pending_path(path, tid);
+    return exists(path);
+}
+
+static int restore_track(const char *tid, const char *name) {
+    char path[64];
+    restore_pending_path(path, tid);
+    return write_file(path, name, strlen(name), 0666);
+}
+
+static int restore_untrack(const char *tid) {
+    char path[64];
+    restore_pending_path(path, tid);
+    if (!unlink(path)) {
+        printf("[clean] %s (completed restore)\n", path);
+        return 0;
+    }
+    return errno == ENOENT ? 0 : -1;
+}
+
+static const char *restore_retry_notice(void) {
+    return TR("Some packages are still here. Check their original folders and retry the restore.",
+              "Quedan paquetes por devolver. Revisa sus carpetas originales y reintenta la restauración.");
+}
+
 void app_games_json(buf_t *out) {
     uint64_t t0 = mono_ms();
     api_games_metrics_t am;
@@ -6185,7 +6220,10 @@ void app_games_json(buf_t *out) {
                        (unsigned long long)(t->app_size + (t->has_patch ? t->patch_size : 0)), state, mount);
             json_str(out, t->dir);
             buf_printf(out, ",\"dlc\":%d,\"update_issue\":", t->ndlc);
-            json_str(out, t->update_issue);
+            int retry_restore = cfg.organize && !strcmp(state, "removed") && restore_pending(tid);
+            json_str(out, retry_restore ? restore_retry_notice() : t->update_issue);
+            if (retry_restore)
+                buf_put(out, ",\"restore_pending\":true", sizeof(",\"restore_pending\":true") - 1);
             /* used where they are: nothing was moved or renamed, so there are no original
              * files to move back (also for games found in the old ps4/<TID> folders) */
             int inpl = !cfg.organize;
@@ -6211,6 +6249,47 @@ void app_games_json(buf_t *out) {
     struct dirent *e;
     while (sd && (e = readdir(sd))) {
         size_t n = strlen(e->d_name);
+        if (cfg.organize && n == 17 && !strcmp(e->d_name + 9, ".removed") && game_id_at(e->d_name)) {
+            char tid[10], root[PATH_MAX];
+            snprintf(tid, sizeof(tid), "%.9s", e->d_name);
+            int seen = 0;
+            for (int i = 0; i < nlisted; i++)
+                seen |= !strcmp(listed[i], tid);
+            if (seen || !removed(tid) || installed_internally(tid))
+                continue;
+            for (int i = 0; i < NROOTS; i++) {
+                root_path(i, root, sizeof(root));
+                if (!root_present_cfg(root, &cfg) || restore_candidate(root, tid) != RESTORE_REMAINDER)
+                    continue;
+                char path[64], name[128] = "";
+                restore_pending_path(path, tid);
+                int fd = open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
+                if (fd >= 0) {
+                    ssize_t len = read(fd, name, sizeof(name) - 1);
+                    if (len > 0)
+                        name[len] = 0;
+                    close(fd);
+                }
+                buf_printf(out, "%s{\"title_id\":\"%s\",\"platform\":\"%s\",\"state\":\"removed\","
+                                "\"restore_pending\":true,\"in_place\":false,\"name\":",
+                           first ? "" : ",", tid, game_platform(tid));
+                json_str(out, *name ? name : tid);
+                char source[PATH_MAX];
+                snprintf(source, sizeof(source), "%s/ps4/%s", root, tid);
+                buf_printf(out, ",\"source\":");
+                json_str(out, source);
+                buf_printf(out, ",\"storage\":");
+                json_str(out, root_label(root));
+                buf_printf(out, ",\"update_issue\":");
+                json_str(out, restore_retry_notice());
+                buf_printf(out, "}");
+                first = 0;
+                if (nlisted < MAX_TITLES)
+                    snprintf(listed[nlisted++], 10, "%s", tid);
+                break;
+            }
+            continue;
+        }
         if (n != 13 || strcmp(e->d_name + 9, ".src") || !game_id_at(e->d_name))
             continue;
         char tid[10], dir[PATH_MAX], drive[32], name[128];
@@ -6307,6 +6386,10 @@ static int app_add_internal(const char *tid, char *msg, size_t cap, int manual) 
         snprintf(msg, cap, "%s",
                  TR("System database flagged as damaged: do not keep registering; restart/recover before continuing",
                     "Base del sistema marcada como dañada: no sigas registrando; reinicia/recupera antes de continuar"));
+        return -1;
+    }
+    if (restore_pending(tid)) {
+        snprintf(msg, cap, "%s", restore_retry_notice());
         return -1;
     }
     if (panel_uninstall_held(tid)) {
@@ -6788,8 +6871,6 @@ static int folder_dlc_tids(const char *game, char (*tids)[10], int max) {
     return closedir(d) || read_error ? -1 : n;
 }
 
-typedef enum { RESTORE_NONE, RESTORE_BASE, RESTORE_REMAINDER } restore_source_t;
-
 /* A remaining patch/DLC can only be resumed with both ownership and suppression evidence. */
 static restore_source_t restore_candidate(const char *root, const char *tid) {
     char path[PATH_MAX];
@@ -7084,6 +7165,12 @@ static void run_restore(char (*only)[10], int nonly, int remember) {
                 continue;
             }
             unregistered[k] = 1;
+            if (remember && restore_track(items[k].tid, items[k].name)) {
+                printf("[restore] %s: could not save retry state; packages stay in place\n", items[k].tid);
+                move_failed[k] = 1;
+                failed++;
+                continue;
+            }
             /* one removal at a time: the next waits until the system databases are idle */
             wait_db_quiet(3, 30);
             int failed_before = failed, moved_before = moved;
@@ -7102,7 +7189,7 @@ static void run_restore(char (*only)[10], int nonly, int remember) {
             if (j != i && !strcmp(items[i].tid, items[j].tid) &&
                 !restore_clear_state_ok(unregistered[j], move_failed[j]))
                 complete = 0;
-        if (complete)
+        if (complete && (!remember || !restore_untrack(items[i].tid)))
             restore_clear_state(items[i].tid);
     }
     scan_request_why(0, SCAN_TRIG_RESTORE);

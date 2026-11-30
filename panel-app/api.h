@@ -11,7 +11,7 @@ typedef struct {
     char id[10], name[192], source[384], storage[48], version[24], firmware[24], issue[160];
     enum game_state state;
     long long bytes, dlc;
-    int in_place;
+    int in_place, restore_pending;
 } game;
 
 typedef struct {
