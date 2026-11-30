@@ -186,10 +186,10 @@ int sfo_parse(const uint8_t *d, size_t len, sfo_t *out) {
     if (len < 20 || le32(d) != 0x46535000)
         return -1;
     uint32_t ko = le32(d + 8), dof = le32(d + 12), n = le32(d + 16);
-    for (uint32_t i = 0; i < n && out->count < 128; i++) {
-        const uint8_t *ent = d + 20 + i * 16;
-        if ((size_t)(ent - d) + 16 > len)
-            return -1;
+    if (n > (len - 20) / 16)
+        return -1;
+    for (uint32_t i = 0; i < n; i++) {
+        const uint8_t *ent = d + 20 + (size_t)i * 16;
         uint16_t kof = le16(ent), fmt = le16(ent + 2);
         uint32_t ln = le32(ent + 4), vof = le32(ent + 12);
         /* offsets and lengths come from the file: everything must lie inside it */
@@ -204,6 +204,8 @@ int sfo_parse(const uint8_t *d, size_t len, sfo_t *out) {
         const uint8_t *v = d + val;
         if (fmt == 0x0204 && (!ln || v[ln - 1]))
             return -1;
+        if ((size_t)out->count == sizeof(out->items) / sizeof(out->items[0]))
+            continue;
         sfo_item_t *it = &out->items[out->count++];
         if (kl > sizeof(it->key) - 1)
             kl = sizeof(it->key) - 1;

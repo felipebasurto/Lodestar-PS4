@@ -647,6 +647,7 @@ function renderActivity() {
     main = t('Waiting for PS4 system database…');
   } else if (a.phase === 'restoring') {
     main = t('Restoring {0} of {1}: {2}', a.done, a.total, who);
+    if (a.drive) main += ' · ' + a.drive;
   } else if (pend.length) {
     main = t('Installing add-ons…');
   } else {

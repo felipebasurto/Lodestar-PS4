@@ -299,10 +299,8 @@ available, Lodestar skips auto-opening and leaves clear instructions in the log,
 panel notices telling the user to open Lodestar manually or use the web panel. The native panel app
 (`panel-app/main.c`) applies the same user-ID check to `sceUserServiceGetInitialUser`, rejecting non-zero
 return codes or `user <= 0xFF` before opening the pad or IME dialog, and `install_pkg` (`src/install.c`)
-rejects `user <= 0xFF` as defense in depth. When `sceUserServiceInitialize` fails with `0x80020001` (`EPERM`)
-in a borrowed daemon process after reboot, `sceLncUtilLaunchApp` still skips auto-launch, while BGFT installs
-(`dlc_install` and `install_received`) may fall back read-only to the most recently active real profile ID
-(`> 0xFF`) found under `/user/home/<hex8>` — never `0`, `-1`, `0xFE`, or `0xFF`.
+rejects `user <= 0xFF` as defense in depth. A failed foreground-user verification, including after EPERM,
+skips auto-launch and defers both BGFT installation paths until a foreground user is verified.
 The user predicate is REG-6. Check: test (system boundary, database-corruption regression on firmware 14.00).
 Test: `test/fw_sim.c` (`boot_launch_user`, `boot_panel_app_plan`, built with `-DSTRICT_FIRST_RUN_SAFETY`),
 `test/panel_lane_test.c` (invalid initial user id 0); compile boundary `test/sdkcheck.sh`.

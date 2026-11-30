@@ -288,12 +288,31 @@ static int serve(int fd, const char *req) {
         send_all(fd, h, sizeof(h) - 1, 0);
         return -1;
     }
+    if (!strcmp(path, "/connection-id")) {
+        struct sockaddr_in peer;
+        socklen_t len = sizeof(peer);
+        if (getpeername(fd, (struct sockaddr *)&peer, &len))
+            return -1;
+        char id[16];
+        int n = snprintf(id, sizeof(id), "%u", ntohs(peer.sin_port));
+        head(fd, 200, NULL, (size_t)n);
+        return send_all(fd, id, (size_t)n, 0);
+    }
+    if (!strcmp(path, "/chunk-bad-keep")) {
+        static const char answer[] =
+            "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: keep-alive\r\n\r\n"
+            "3\r\nabc\n0\r\n\r\n";
+        return send_all(fd, answer, sizeof(answer) - 1, 0);
+    }
     if (!strcmp(path, "/chunk-good") || !strcmp(path, "/chunk-no-crlf") || !strcmp(path, "/chunk-cut") ||
-        !strcmp(path, "/chunk-bad-size")) {
+        !strcmp(path, "/chunk-bad-size") || !strcmp(path, "/chunk-double-cr") ||
+        !strcmp(path, "/chunk-cr-cut")) {
         static const char head_chunk[] = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n";
         send_all(fd, head_chunk, sizeof(head_chunk) - 1, 0);
         const char *body = !strcmp(path, "/chunk-good")   ? "4\r\nWiki\r\n5\r\npedia\r\n0\r\n\r\n"
                            : !strcmp(path, "/chunk-no-crlf") ? "3\r\nabc0\r\n\r\n"
+                           : !strcmp(path, "/chunk-double-cr") ? "3\r\nabc\r\r\n0\r\n\r\n"
+                           : !strcmp(path, "/chunk-cr-cut") ? "3\r\nabc\r"
                            : !strcmp(path, "/chunk-cut")     ? "3\r\nabc\r\n0\r\n"
                                                              : "z\r\nabc\r\n0\r\n\r\n";
         send_all(fd, body, strlen(body), 0);
@@ -838,13 +857,37 @@ int main(int argc, char **argv) {
         q.url = cu;
         CHECK(!http_request(&q, &hr, ce, sizeof(ce)) && hr.status == 200 && hr.body.len == 9 && !memcmp(hr.body.data, "Wikipedia", 9));
         http_resp_free(&hr);
-        const char *bad[] = {"chunk-no-crlf", "chunk-cut", "chunk-bad-size", "bad-length", "long-length", "long-header", "dup-length", "te-length", "te-word", "te-dup"};
-        for (int k = 0; k < 10; k++) {
+        const char *bad[] = {"chunk-no-crlf", "chunk-cut", "chunk-cr-cut", "chunk-double-cr", "chunk-bad-size", "bad-length", "long-length", "long-header", "dup-length", "te-length", "te-word", "te-dup"};
+        for (size_t k = 0; k < sizeof(bad) / sizeof(bad[0]); k++) {
             snprintf(cu, sizeof(cu), "http://127.0.0.1:%d/%s", g_port, bad[k]);
             ce[0] = 0;
             CHECK(http_request(&q, &hr, ce, sizeof(ce)) != 0);
             http_resp_free(&hr);
         }
+        /* A healthy response is reused. A damaged one on that same socket is discarded. */
+        char probe[256], previous[16] = "";
+        snprintf(probe, sizeof(probe), "http://127.0.0.1:%d/connection-id", g_port);
+        q.keep = http_keep_new();
+        CHECK(q.keep != NULL);
+        q.url = probe;
+        CHECK(!http_request(&q, &hr, ce, sizeof(ce)) && hr.body.len > 0 && hr.body.len < sizeof(previous));
+        if (hr.body.len < sizeof(previous) && hr.body.data)
+            memcpy(previous, hr.body.data, hr.body.len);
+        http_resp_free(&hr);
+        CHECK(!http_request(&q, &hr, ce, sizeof(ce)) && hr.body.len == strlen(previous) &&
+              hr.body.data && !memcmp(hr.body.data, previous, hr.body.len));
+        http_resp_free(&hr);
+        snprintf(cu, sizeof(cu), "http://127.0.0.1:%d/chunk-bad-keep", g_port);
+        q.url = cu;
+        CHECK(http_request(&q, &hr, ce, sizeof(ce)) != 0);
+        http_resp_free(&hr);
+        q.url = probe;
+        CHECK(!http_request(&q, &hr, ce, sizeof(ce)) && hr.body.data &&
+              (hr.body.len != strlen(previous) || memcmp(hr.body.data, previous, hr.body.len)));
+        http_resp_free(&hr);
+        http_keep_free(q.keep);
+        q.keep = NULL;
+        q.url = cu;
         snprintf(cu, sizeof(cu), "http://127.0.0.1:%d/host", g_port);
         CHECK(!http_request(&q, &hr, ce, sizeof(ce)) && hr.status == 200);
         char want_host[64];

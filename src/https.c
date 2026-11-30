@@ -416,14 +416,17 @@ static int rd_line(reader_t *rd, char *line, size_t n) {
         if (rd_fill(rd) <= 0)
             return -1;
         char ch = (char)rd->buf[rd->pos++];
-        if (ch == '\n')
+        if (ch == '\r') {
+            if (rd_fill(rd) <= 0 || rd->buf[rd->pos++] != '\n')
+                return -1;
             break;
-        if (ch != '\r') {
-            if (o + 1 < n)
-                line[o++] = ch;
-            else
-                cut = 1;
         }
+        if (ch == '\n' || ch == '\0')
+            return -1;
+        if (o + 1 < n)
+            line[o++] = ch;
+        else
+            cut = 1;
     }
     line[o] = 0;
     return cut ? -2 : 0;

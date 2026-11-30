@@ -54,6 +54,9 @@ the notifications.
 Source: user (2026-11-27): do what is best for the user with the state names, warnings and restart
 notices.
 
+Re-add restored packages is successful only when the exclusion list is absent. If clearing it fails,
+show the error and keep the count and action available for retry.
+
 ### PANEL-4: write requests come only from local network addresses
 
 The panel has no password. A write request must carry the panel header and come from loopback,
@@ -205,9 +208,10 @@ Source: real PS4 `v3.1.0-rc.4` hardware test and `panel-app.log` diagnosis, 2026
    log view (`LOGVIEW`) that fetches `GET /api/log` (falling back to local `/data/lodestar/log.txt` or
    `panel-app.log` when the daemon is not running), auto-scrolls to the newest lines, scrolls with Up/Down
    and L1/R1, refreshes with Cross, and returns with Circle.
-2. **Unambiguous restore copy:** The Square action is labeled **Return .pkg to USB / Devolver .pkg al USB**
-   and explains in details that it removes the game from PS4 and moves its `.pkg` files back to their original
-   USB folder without deleting them. After a panel change (`/api/restore`, `/api/mount`, `/api/unmount`), the
+2. **Unambiguous restore copy:** The Square action is labeled **Restore original files / Restaurar archivos originales**.
+   Details explain that it removes the game from PS4 and returns its files to their original locations.
+   TV notices and panel progress identify their actual drives (internal storage, USB or a mixed batch).
+   Completion names only drives that received files. After a panel change (`/api/restore`, `/api/mount`, `/api/unmount`), the
    app polls `/api/status` every second while activity runs and reloads the library when done.
 3. **Actionable offline USB guidance:** Offline state help and console notifications tell the user to check
    the drive cable/LED, reconnect it, or restart the PS4 if it still does not appear.
@@ -215,5 +219,6 @@ Source: real PS4 `v3.1.0-rc.4` hardware test and `panel-app.log` diagnosis, 2026
    `POST /api/stop` so users can stop and reload the Lodestar payload without rebooting the PS4 or re-running
    GoldHEN. Settings also offers **Square (Re-add returned)** whenever `restored_count > 0` (`POST /api/restored/forget`).
 Check: test (`test/panel_api_test.c` for `api_log` and `restored_count`, `test/panel_app_test.c` for log view,
-restored forget, stop payload and post-change polling, `test/panel_render_test.c` for pixel-exact rendering).
+restored forget, stop payload and post-change polling, `test/panel_restore_contract_test.py` for destination
+notices and exclusion errors, `test/panel_render_test.c` for pixel-exact rendering).
 Source: real PS4 `v3.1.0-rc.5` hardware test and owner feedback, 2026-11-29.

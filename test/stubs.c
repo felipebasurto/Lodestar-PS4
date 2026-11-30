@@ -55,7 +55,14 @@ void app_stop(void) {
     record("stop", NULL, m, sizeof(m));
 }
 int app_restore(const char *tids, char *msg, size_t cap) { return record("restore", tids, msg, cap); }
-int app_restored_forget(char *msg, size_t cap) { return record("forget", NULL, msg, cap); }
+const char *g_stub_forget_error;
+int app_restored_forget(char *msg, size_t cap) {
+    record("forget", NULL, msg, cap);
+    if (!g_stub_forget_error)
+        return 0;
+    snprintf(msg, cap, "%s", g_stub_forget_error);
+    return -1;
+}
 void app_config_json(buf_t *out) {
     const char *s = g_stub_config_json ? g_stub_config_json : "{\"batch\":true}";
     buf_put(out, s, strlen(s));

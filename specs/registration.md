@@ -62,8 +62,10 @@ Source: rewrite memory audit 2026-11-25.
 Before launching an application (`sceLncUtilLaunchApp`) or queuing a user-owned installer
 task (`install_pkg` / BGFT), Lodestar must initialize the output user ID to an invalid
 sentinel (`-1`), check the return code of `sceUserServiceGetForegroundUser`, and verify
-that the returned user ID is strictly valid (`rc == 0`, `user_id > 0`, and neither
-`SCE_USER_SERVICE_USER_ID_EVERYONE` `0xFE` nor `SCE_USER_SERVICE_USER_ID_SYSTEM` `0xFF`).
+that the returned user ID is strictly valid (`rc == 0` and `user_id > 0xFF`).
+If UserService cannot verify a user, including after EPERM, defer installation. Directory presence,
+profile recency and ties in modification times provide no authorization. During the same payload run,
+retry a pending received package when UserService can verify a user, within STORE-4's retention limit.
 Launching or installing with user `0` or an unchecked/failed user query is forbidden:
 on PS4, launching with `user_id = 0` causes ShellCore to look up `tbl_appbrowse_0000000000`
 in `app.db`, fail with `no such table`, emit `DbCorruptionOccured` and write
@@ -72,7 +74,8 @@ The one function that answers it is `foreground_user_id` in `src/main.c` (rule i
 `boot_fg_user_valid`, `src/bootplan.h`); the panel-app launch (P4N-28), the DLC install and a received
 install all go through it, and `test/policy.sh` rejects any other call of the query.
 Check: test (keep bar 2: data loss; keep bar 5: real hardware regression). Test:
-`test/fw_sim.c` (built with `-DSTRICT_FIRST_RUN_SAFETY`); compile boundary `test/sdkcheck.sh`.
+`test/fw_sim.c` (built with `-DSTRICT_FIRST_RUN_SAFETY`) and `test/panel_restore_contract_test.py`;
+compile boundary `test/sdkcheck.sh`.
 Source: firmware 14.00 Lodestar 3.1.0-rc.3 incident (`tbl_appbrowse_0000000000`).
 
 ### REG-7: system database corruption markers and klog events latch an immediate halt

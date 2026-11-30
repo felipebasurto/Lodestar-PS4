@@ -29,7 +29,8 @@ Source: rewrite memory audit 2026-11-25.
 ### PKG-3: malformed structure fails closed
 Truncated tables, out-of-range offsets, impossible lengths and unreadable entries fail the parse or
 entry read. Integer entries whose length is not exactly four bytes, keys without a NUL terminator inside
-the file, empty strings, and strings without their final NUL are malformed too. They are never partially
+the file, empty strings, and strings without their final NUL are malformed too. Validate all declared
+entries, including those beyond the retention cap. They are never partially
 trusted as valid metadata.
 Check: test. Tests: `test/unit.c` › `test_sfo`, `test_pkg_reader`; fuzz target `test/fuzz/fuzz_pkg.c`.
 Source: existing parser design; strict-parser audit 2026-11-29.

@@ -441,6 +441,29 @@ static void test_sfo(void) {
     n = make_sfo(d);
     d[1] = 'X'; /* not an SFO */
     CHECK(sfo_parse(d, n, &s) != 0);
+    enum { entries = 129, keys = 20 + 16 * entries, values = keys + 2 };
+    uint8_t many[values + 4] = {0};
+    memcpy(many, "\0PSF", 4);
+    many[8] = keys & 255;
+    many[9] = keys >> 8;
+    many[12] = values & 255;
+    many[13] = values >> 8;
+    many[keys] = 'K';
+    for (int i = 0; i < entries; i++) {
+        uint8_t *entry = many + 20 + 16 * i;
+        entry[2] = entry[3] = entry[4] = entry[8] = 4;
+    }
+    for (int i = entries - 2; i <= entries; i++) {
+        many[16] = i;
+        CHECK(sfo_parse(many, sizeof(many), &s) == 0 && s.count == (i > 128 ? 128 : i));
+    }
+    many[20 + 16 * (entries - 1) + 12] = 5; /* only the unretained entry is broken */
+    CHECK(sfo_parse(many, sizeof(many), &s) != 0);
+    CHECK(sfo_parse(many, 20 + 16 * entries - 1, &s) != 0);
+
+    n = make_sfo(d);
+    d[1] = 'X'; /* not an SFO */
+    CHECK(sfo_parse(d, n, &s) != 0);
 }
 
 

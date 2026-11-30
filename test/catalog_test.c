@@ -224,6 +224,20 @@ static void test_scan(void) {
         fclose(f2);
         CHECK(catalog_load(&b, bad) == 1 && b.pkgs[0].state == CAT_OK);
         catalog_free(&b);
+        f2 = fopen(bad, "w");
+        CHECK(f2 != NULL);
+        if (f2) {
+            fprintf(f2, "#rules 3\n");
+            for (uint64_t state = CAT_BAD - 1; state <= CAT_OK + 1; state++) {
+                for (int wide = 0; wide <= 1; wide++)
+                    fprintf(f2, "%llu\t100\t1\tgd\tCUSA00001\t%s\t01.00\t0\t-\t/x/%llu-%d.pkg\n",
+                            (unsigned long long)(state + (wide ? (1ull << 32) : 0)), GAME_CID,
+                            (unsigned long long)state, wide);
+            }
+            fclose(f2);
+            CHECK(catalog_load(&b, bad) == 2);
+            catalog_free(&b);
+        }
         unlink(bad);
     }
 

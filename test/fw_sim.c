@@ -139,21 +139,12 @@ static void test_foreground_user_and_panel_lifecycle(void) {
     CHECK(boot_fg_user_valid(0, 0xFF) == 0, "SCE_USER_SERVICE_USER_ID_SYSTEM");
     CHECK(boot_fg_user_valid((int)0x80960007u, 0x1b41e6e4) == 0, "a service error code with a stale user");
 
-    /* P4N-28: /user/home/<hex> profile fallback for BGFT installs only after EPERM init failure. */
-    CHECK(boot_bgft_home_fallback_ok((int)0x80020001u) == 1, "EPERM init failure permits profile fallback");
-    CHECK(boot_bgft_home_fallback_ok(0) == 0, "successful init never uses profile fallback");
-    CHECK(boot_bgft_home_fallback_ok((int)0x80960003u) == 0, "already initialized never uses profile fallback");
-    CHECK(boot_bgft_home_fallback_ok((int)0x80960007u) == 0, "other service errors never use profile fallback");
-    uint32_t hu = 0;
-    CHECK(boot_home_profile_id("1b431164", &hu) == 1 && hu == 0x1b431164u, "valid 8-hex PS4 profile id");
-    CHECK(boot_home_profile_id("1B431169", &hu) == 1 && hu == 0x1b431169u, "uppercase hex PS4 profile id");
-    CHECK(boot_home_profile_id("00000000", &hu) == 0, "rejects zero profile id");
-    CHECK(boot_home_profile_id("000000ff", &hu) == 0, "rejects pseudo user 0xFF");
-    CHECK(boot_home_profile_id("000000fe", &hu) == 0, "rejects pseudo user 0xFE");
-    CHECK(boot_home_profile_id("ffffffff", &hu) == 0, "rejects > 0x7FFFFFFF invalid id");
-    CHECK(boot_home_profile_id("1b431164x", &hu) == 0, "rejects trailing junk");
-    CHECK(boot_home_profile_id("nothex", &hu) == 0, "rejects non-hex folder name");
-    CHECK(boot_home_profile_id("", &hu) == 0, "rejects empty string");
+    uint32_t verified = 0;
+    CHECK(!boot_launch_user((int)0x80020001u, 0x1b41e6e4, &verified) && !verified,
+          "EPERM cannot authorize a launch or an install even when the call writes a real ID");
+    CHECK(!boot_launch_user((int)0x80960007u, 0x1b41e6e4, &verified) && !verified,
+          "other query failures cannot authorize either operation");
+    CHECK(boot_launch_user(0, 0x1b41e6e4, &verified) && verified == 0x1b41e6e4u, "successful query selects the foreground user");
 
     /* Panel app lifecycle states: missing vs installed, delay, upload/install waiting, open game */
     boot_panel_step_t p = boot_panel_app_plan(0, 0, 1, 0, 0, 0, 0, 5, 20, 0, 0);

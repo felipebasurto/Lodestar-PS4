@@ -81,6 +81,7 @@ $CC $FLAGS -o "$B/unit" test/unit.c src/bgftscan.c src/build.c src/mem.c src/lan
 "$B/unit"
 python3 -I test/delete_integration_test.py
 python3 -I test/restore_io_test.py
+python3 -I test/panel_restore_contract_test.py
 python3 -I test/persistence_failures_test.py
 
 echo "== pkg catalog"
@@ -143,7 +144,7 @@ $CC $FLAGS -pthread -DPANEL_HOST_TEST -Itest/panel_fakes -Itest -Wno-unknown-pra
 "$B/panel_lane_test"
 
 echo "== native panel app lifecycle, concurrency, logging and fuzz (PANEL-10/11/12) =="
-$CC $FLAGS -DPANEL_MOCK_FONT -pthread -o "$B/panel_app_test" test/panel_app_test.c panel-app/app.c panel-app/applog.c panel-app/api.c panel-app/view.c panel-app/draw.c panel-app/art.c panel-app/lane.c src/json.c -lm
+$CC $FLAGS -DPANEL_MOCK_FONT -DPANEL_HOST_TEST -Itest/panel_fakes -pthread -o "$B/panel_app_test" test/panel_app_test.c panel-app/app.c panel-app/applog.c panel-app/api.c panel-app/view.c panel-app/draw.c panel-app/art.c panel-app/lane.c src/json.c -lm
 "$B/panel_app_test"
 
 echo "== native panel double-buffered renderer exactness and benchmark (PANEL-12) =="

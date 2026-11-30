@@ -82,7 +82,7 @@ static const char *action_name(const panel_view *v, enum action action) {
     switch (action) {
     case ADD: return tr(v, "Add to library", "Añadir a la biblioteca");
     case REMOVE: return tr(v, "Remove from library", "Quitar de la biblioteca");
-    case RESTORE: return tr(v, "Return .pkg to USB", "Devolver .pkg al USB");
+    case RESTORE: return tr(v, "Restore original files", "Restaurar archivos originales");
     default: return "";
     }
 }
@@ -386,6 +386,10 @@ static void format_activity_line(const panel_view *v, char *out, size_t cap) {
                      a->done, a->total, a->title);
         else
             snprintf(out, cap, "%s", tr(v, "Restoring original files…", "Restaurando archivos originales…"));
+        size_t used = strnlen(out, cap);
+        if (*a->drive && used < cap) {
+            snprintf(out + used, cap - used, " · %s", a->drive);
+        }
     } else if (*a->drive) {
         snprintf(out, cap, tr(v, "Scanning %s…", "Escaneando %s…"), a->drive);
     } else {
@@ -575,10 +579,12 @@ static void show_detail(const panel_view *v, canvas c) {
     verbs(v, c, g, 548, 710, 700, 0);
     if (v->holding)
         draw_hold_bar(c, 548, 860, 700, v->held);
-    if (!g->in_place && g->state != INTERNAL && g->state != OFFLINE && g->state != RUNNING)
-        text(c, 548, 924, RIGHT - 548, 26, MUTED,
-             tr(v, "Square removes the game from PS4 and moves its .pkg files back to USB (nothing is deleted).",
-                "Cuadrado quita el juego de la PS4 y devuelve sus .pkg a su carpeta del USB (no borra nada)."));
+    if (!g->in_place && g->state != INTERNAL && g->state != OFFLINE && g->state != RUNNING) {
+        snprintf(buffer, sizeof(buffer), tr(v, "Square removes the game and returns the .pkg files to %s.",
+                                           "Cuadrado quita el juego y devuelve sus .pkg a %s."),
+                 *g->storage ? g->storage : tr(v, "the source drive", "la unidad de origen"));
+        text(c, 548, 924, RIGHT - 548, 26, MUTED, buffer);
+    }
 }
 
 #define FIELD(f) #f

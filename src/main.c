@@ -385,50 +385,10 @@ static int foreground_user_id(uint32_t *out, const char *who) {
     int32_t user = -1;
     int rc = sceUserServiceGetForegroundUser(&user);
     if (!boot_launch_user(rc, user, out)) {
-        printf("[main] %s skipped: no valid foreground user (rc=0x%08x, user=%d)\n", who, (unsigned)rc, (int)user);
+        if (who)
+            printf("[main] %s skipped: no valid foreground user (rc=0x%08x, user=%d)\n", who, (unsigned)rc, (int)user);
         return -1;
     }
-    return 0;
-}
-
-/* For BGFT installs (never app launch): if UserService failed to initialize in the borrowed
- * daemon process (0x80020001 EPERM after boot), fall back read-only to the most recently
- * active real profile (> 0xFF) under /user/home/<hex8> (P4N-28). */
-static int g_user_service_init_rc;
-
-static int bgft_user_id(uint32_t *out, const char *who) {
-    int32_t user = -1;
-    int rc = sceUserServiceGetForegroundUser(&user);
-    if (boot_launch_user(rc, user, out))
-        return 0;
-    printf("[main] %s: no valid foreground user (rc=0x%08x, user=%d)\n", who, (unsigned)rc, (int)user);
-    if (!boot_bgft_home_fallback_ok(g_user_service_init_rc))
-        return -1;
-    DIR *d = opendir("/user/home");
-    if (!d)
-        return -1;
-    uint32_t best = 0;
-    time_t best_mt = 0;
-    struct dirent *e;
-    while ((e = readdir(d))) {
-        uint32_t v = 0;
-        if (!boot_home_profile_id(e->d_name, &v))
-            continue;
-        char p[64];
-        struct stat st;
-        snprintf(p, sizeof(p), "/user/home/%s", e->d_name);
-        if (stat(p, &st) || !S_ISDIR(st.st_mode))
-            continue;
-        if (!best || st.st_mtime > best_mt) {
-            best = v;
-            best_mt = st.st_mtime;
-        }
-    }
-    closedir(d);
-    if (!best)
-        return -1;
-    *out = best;
-    printf("[main] %s: UserService unavailable, using /user/home profile 0x%08x for BGFT\n", who, (unsigned)best);
     return 0;
 }
 
@@ -2337,6 +2297,9 @@ static int dlc_install(dlc_src_t *a) {
             snprintf(g_dlc_failed[g_ndlc_failed++], sizeof(g_dlc_failed[0]), "%s", a->pkg.content_id);
         return 2;
     }
+    uint32_t user;
+    if (foreground_user_id(&user, "dlc-install"))
+        return 1;
     char target[64], url[PATH_MAX + 8], msg[PATH_MAX + 64];
     snprintf(target, sizeof(target), "/user/addcont/%s", a->pkg.title_id);
     /* a folder mounted here by an older PS4Mount: the install must reach the real one.
@@ -2352,9 +2315,6 @@ static int dlc_install(dlc_src_t *a) {
         return 1;
     }
     const char *dlc_name = a->meta.title_valid ? a->meta.title : a->pkg.content_id;
-    uint32_t user;
-    if (bgft_user_id(&user, "dlc-install"))
-        return 1;
     char kind[24];
     snprintf(kind, sizeof(kind), "ac-%.16s", a->pkg.content_id + 20);
     int task = install_pkg(pkg_url(a->pkg.title_id, kind, a->path, url, sizeof(url)),
@@ -7057,15 +7017,40 @@ static int restore_collect(char (*only)[10], int nonly, restore_item_t *items, i
     return n;
 }
 
+/* Lists the drives selected for a restore, or the drives actually written at completion. */
+static void restore_destinations(const restore_item_t *items, const unsigned char *moved, int n,
+                                 char *out, size_t cap) {
+    const char *roots[NROOTS];
+    int count = 0;
+    size_t used = 0;
+    out[0] = 0;
+    for (int i = 0; i < n; i++) {
+        if (moved && !moved[i])
+            continue;
+        const char *root = items[i].root;
+        int known = 0;
+        for (int j = 0; j < count; j++)
+            known |= !strcmp(roots[j], root);
+        if (known || count == NROOTS)
+            continue;
+        int len = snprintf(out + used, cap - used, "%s%s", count ? ", " : "", root_label(root));
+        if (len < 0 || (size_t)len >= cap - used)
+            break;
+        used += (size_t)len;
+        roots[count++] = root;
+    }
+}
+
 /* Moves the pkgs of the requested games (only, or all when NULL) back, in groups of the
  * restore setting: the games of a group leave the library one at a time, their pkgs are
  * moved, and the next group waits until the system databases are idle. remember: see
  * restore_files (0 for the move back organize off does by itself). */
 static void run_restore(char (*only)[10], int nonly, int remember) {
     static restore_item_t items[MAX_TITLES];
-    static unsigned char unregistered[MAX_TITLES], move_failed[MAX_TITLES];
+    static unsigned char unregistered[MAX_TITLES], move_failed[MAX_TITLES], wrote_files[MAX_TITLES];
     memset(unregistered, 0, sizeof(unregistered));
     memset(move_failed, 0, sizeof(move_failed));
+    memset(wrote_files, 0, sizeof(wrote_files));
     int n = restore_collect(only, nonly, items, MAX_TITLES), moved = 0, failed = 0, done = 0, kept = 0;
     if (!n) {
         notify("%s", TR("No Lodestar games to restore", "No hay juegos de Lodestar que restaurar"));
@@ -7078,14 +7063,16 @@ static void run_restore(char (*only)[10], int nonly, int remember) {
         return;
     }
     int size = g_cfg.restore_batch;
-    activity_set("restoring", NULL, NULL, NULL, 0, n, 0, 0);
+    char destinations[NROOTS * 8 + 32];
+    restore_destinations(items, NULL, n, destinations, sizeof(destinations));
+    activity_set("restoring", n == 1 ? destinations : NULL, NULL, NULL, 0, n, 0, 0);
     if (n == 1)
-        notify(TR("Removing %s from PS4 and returning its .pkg files to USB...",
-                  "Quitando %s de la PS4 y devolviendo sus .pkg al USB..."), items[0].name);
+        notify(TR("Removing %s from PS4 and returning its .pkg files to %s…",
+                  "Quitando %s de la PS4 y devolviendo sus .pkg a %s…"), items[0].name, destinations);
     else
-        notify(TR("Removing %d game(s) from PS4 and returning their .pkg files to USB (%d at a time)...",
-                  "Quitando %d juego(s) de la PS4 y devolviendo sus .pkg al USB (en grupos de %d)..."),
-               n, size);
+        notify(TR("Returning .pkg files for %d games to %s (%d at a time)…",
+                  "Devolviendo los .pkg de %d juegos a %s (en grupos de %d)…"),
+               n, destinations, size);
     for (int i = 0; i < n; i += size) {
         if (i)
             wait_db_quiet(BATCH_QUIET, 120);
@@ -7099,9 +7086,10 @@ static void run_restore(char (*only)[10], int nonly, int remember) {
             unregistered[k] = 1;
             /* one removal at a time: the next waits until the system databases are idle */
             wait_db_quiet(3, 30);
-            int failed_before = failed;
+            int failed_before = failed, moved_before = moved;
             restore_files(items[k].root, items[k].tid, items[k].name, &moved, &failed, remember);
             move_failed[k] = failed > failed_before;
+            wrote_files[k] = moved > moved_before;
             done++;
         }
     }
@@ -7118,26 +7106,24 @@ static void run_restore(char (*only)[10], int nonly, int remember) {
             restore_clear_state(items[i].tid);
     }
     scan_request_why(0, SCAN_TRIG_RESTORE);
-    if (n == 1 && done)
-        notify_kind(failed ? NOTIFY_WARN : NOTIFY_READY,
-                    TR("%s removed from PS4: %d .pkg file(s) returned to USB (nothing deleted)%s",
-                       "%s quitado de la PS4: %d .pkg devuelto(s) al USB (no se borró nada)%s"),
-                    items[0].name, moved,
-                    failed ? TR(", some could not be moved (see the log)", ", algunos no se pudieron mover (ver el log)")
-                           : "");
-    else if (n == 1)
-        notify_kind(NOTIFY_WARN, TR("Could not restore %s (see the log)", "No se pudo restaurar %s (ver el log)"),
-                    items[0].name);
-    else if (n > 1)
+    restore_destinations(items, wrote_files, n, destinations, sizeof(destinations));
+    if (!moved) {
+        if (failed || kept)
+            notify_kind(NOTIFY_WARN, "%s", TR("No .pkg files were returned. Check the log and try again.",
+                                             "No se devolvió ningún .pkg. Revisa el log y vuelve a intentarlo."));
+        else
+            notify_kind(NOTIFY_READY, "%s", TR("There were no .pkg files left to return.",
+                                              "No quedaban archivos .pkg por devolver."));
+    } else {
         notify_kind(failed || kept ? NOTIFY_WARN : NOTIFY_READY,
-                    TR("%d .pkg file(s) from %d game(s) returned to USB (nothing deleted)%s%s",
-                       "%d .pkg de %d juego(s) devuelto(s) al USB (no se borró nada)%s%s"),
-                    moved, done,
-                    failed ? TR(", some could not be moved (see the log)", ", algunos no se pudieron mover (ver el log)")
-                           : "",
-                    kept   ? TR(", some games could not leave the library (see the log)",
-                                 ", algunos juegos no pudieron salir de la biblioteca (ver el log)")
-                           : "");
+                    TR("%d .pkg file(s) returned to %s%s%s",
+                       "%d archivo(s) .pkg devuelto(s) a %s%s%s"),
+                    moved, destinations,
+                    failed ? TR(", some files could not be moved (see the log)",
+                                ", algunos archivos no se pudieron mover (ver el log)") : "",
+                    kept ? TR(", some games stayed in the library (see the log)",
+                              ", algunos juegos siguen en la biblioteca (ver el log)") : "");
+    }
     activity_clear();
 }
 
@@ -7269,7 +7255,14 @@ int app_restore(const char *tids, char *msg, size_t cap) {
 }
 
 int app_restored_forget(char *msg, size_t cap) {
-    unlink(RESTORED_LIST);
+    int rc = unlink(RESTORED_LIST);
+    if (rc && errno != ENOENT) {
+        snprintf(msg, cap, "%s", TR("Could not clear the restored package list. Try again.",
+                                    "No se pudo borrar la lista de paquetes devueltos. Inténtalo de nuevo."));
+        return -1;
+    }
+    if (!rc)
+        printf("[clean] %s (use restored packages again)\n", RESTORED_LIST);
     scan_request_why(0, SCAN_TRIG_RESTORE);
     snprintf(msg, cap, "%s", TR("Restored pkgs will be used again on the next scan", "Los pkgs restaurados se volverán a usar en la próxima búsqueda"));
     return 0;
@@ -7786,27 +7779,48 @@ static int pkg_id_title(const char *path, char *tid, char *title, size_t n) {
 
 /* The installer service is used from the main loop only (the upload has a thread of its own). */
 static void install_received(void) {
+    static uint64_t next_check;
+    static int warned;
     char path[PATH_MAX];
     pthread_mutex_lock(&g_inst_mu);
     snprintf(path, sizeof(path), "%s", g_inst_path);
-    g_inst_path[0] = 0;
     pthread_mutex_unlock(&g_inst_mu);
     if (!path[0])
         return;
-    if (dbguard_halt_active()) {
+    uint64_t now = mono_ms();
+    if (now < next_check)
+        return;
+
+    int blocked = dbguard_halt_active();
+    struct stat st;
+    int missing = lstat(path, &st) || !S_ISREG(st.st_mode);
+    uint32_t user;
+    if (!blocked && !missing && foreground_user_id(&user, warned ? NULL : "install-received")) {
+        next_check = now + 10000;
+        if (!warned) {
+            warned = 1;
+            notify_kind(NOTIFY_WARN, "%s", TR("Installation waiting for a verified PS4 user. Sign in to continue.",
+                                        "La instalación espera a un usuario verificado de PS4. Inicia sesión para continuar."));
+        }
+        return;
+    }
+
+    pthread_mutex_lock(&g_inst_mu);
+    g_inst_path[0] = 0;
+    pthread_mutex_unlock(&g_inst_mu);
+    warned = 0;
+    next_check = 0;
+    if (blocked) {
         printf("[install] %s refused: system database flagged as damaged\n", path);
+        return;
+    }
+    if (missing) {
+        printf("[install] %s: pending package is no longer available\n", path);
         return;
     }
     char tid[10] = "", title[128] = "", url[PATH_MAX + 8], msg[PATH_MAX + 64];
     if (pkg_id_title(path, tid, title, sizeof(title)))
         snprintf(title, sizeof(title), "%s", path);
-    uint32_t user;
-    if (bgft_user_id(&user, "install-received")) {
-        notify_kind(NOTIFY_WARN, TR("%s could not be installed: no signed-in PS4 user was detected",
-                                    "%s no se pudo instalar: no se detectó ningún usuario con la sesión iniciada en la PS4"),
-                    title);
-        return;
-    }
     int task = install_pkg(pkg_url(tid[0] ? tid : "install", "up", path, url, sizeof(url)), title, user, msg,
                            sizeof(msg));
     printf("[install] %s: %s\n", path, msg);
@@ -8569,7 +8583,6 @@ int main(void) {
     dbguard_init(&g_dbguard, DBGUARD_MMS_DIR);
     user_service_init_t us_init = {0x2BC};
     int us_rc = sceUserServiceInitialize(&us_init);
-    g_user_service_init_rc = us_rc;
     int ai_rc = sceAppInstUtilInitialize();
     /* the PS4 loader runs the payload in a process of its own and returning from main
      * goes back to it: no exit, no atexit. What the payload opened is closed by

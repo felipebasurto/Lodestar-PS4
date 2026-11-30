@@ -13,6 +13,9 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+pthread_cond_t panel_host_reply_cond = PTHREAD_COND_INITIALIZER;
+int panel_host_api_port(void) { return API_PORT; }
+
 typedef struct {
     pthread_mutex_t mu;
     pthread_cond_t cv;
@@ -22,6 +25,7 @@ typedef struct {
     int release_requests;
     int stop_observed;
     int fail_http;
+    const char *http_error;
     int empty_catalog;
     int shuffle_catalog;
     int catalog_version;
@@ -114,6 +118,7 @@ static panel_result mock_perform(void *ctx, const panel_request *req, const int 
     }
 
     int fail = m->fail_http;
+    const char *http_error = m->http_error;
     int empty = m->empty_catalog;
     int shuffle = m->shuffle_catalog;
     int ver = ++m->catalog_version;
@@ -132,8 +137,8 @@ static panel_result mock_perform(void *ctx, const panel_request *req, const int 
 
     if (fail) {
         r.ok = 0;
-        r.http_status = 500;
-        snprintf(r.message, sizeof(r.message), "Injected HTTP failure");
+        r.http_status = http_error ? 400 : 500;
+        snprintf(r.message, sizeof(r.message), "%s", http_error ? http_error : "Injected HTTP failure");
     } else {
         switch (req->kind) {
         case TASK_LOAD:
@@ -1052,49 +1057,61 @@ static void test_log_viewer_and_restore_polling(void) {
     mock_destroy(&m);
 }
 
-/* PANEL-15: a FAILED /api/restored/forget must not lose restored_count — the daemon still
- * has the returned games, so Square (Re-add returned) must stay offered for a retry. */
+/* Wait for the worker to publish its response, rather than for the HTTP mock to return. */
+static void wait_reply(panel_app *app) {
+    pthread_mutex_lock(&app->mutex);
+    while (!app->reply.kind)
+        pthread_cond_wait(&panel_host_reply_cond, &app->mutex);
+    pthread_mutex_unlock(&app->mutex);
+}
+
 static void test_restored_forget_failure_keeps_count(void) {
-    mock_env m;
-    mock_init(&m);
-    applog log;
-    applog_open(&log, NULL, 4096);
+    for (int spanish = 0; spanish < 2; spanish++) {
+        mock_env m;
+        mock_init(&m);
+        applog log;
+        applog_open(&log, NULL, 4096);
+        panel_app app;
+        assert(panel_app_init(&app, make_platform(&m), &log, 0) == 0);
+        assert(panel_app_start_worker(&app) == 0);
+        app.page = SETTINGS;
+        app.config_ready = 1;
+        app.config.restored_count = app.original_config.restored_count = 2;
+        panel_pad idle = {.connected = 1};
+        panel_pad square = {.connected = 1, .buttons = PANEL_BTN_SQUARE};
+        int64_t now = 1000;
+        panel_app_tick(&app, &idle, now);
+        wait_reply(&app);
+        panel_app_tick(&app, &idle, now += 16);
+        assert(app.online);
 
-    panel_app app;
-    assert(panel_app_init(&app, make_platform(&m), &log, 0) == 0);
-    assert(panel_app_start_worker(&app) == 0);
+        const char *error = spanish ? "No se pudo borrar la lista de paquetes devueltos. Inténtalo de nuevo."
+                                    : "Could not clear the restored package list. Try again.";
+        pthread_mutex_lock(&m.mu);
+        m.fail_http = 1;
+        m.http_error = error;
+        pthread_mutex_unlock(&m.mu);
+        app.spanish = spanish;
+        panel_app_tick(&app, &square, now += 16);
+        panel_app_tick(&app, &idle, now += 16);
+        wait_reply(&app);
+        panel_app_tick(&app, &idle, now += 16);
+        assert(app.page == SETTINGS && app.config.restored_count == 2);
+        assert(!strcmp(app.feedback, error));
 
-    /* Settings page from the start so no background art fetches interleave the sequence. */
-    app.page = SETTINGS;
-    app.config_ready = 1;
-    app.config.restored_count = 2;
-    app.original_config.restored_count = 2;
-
-    panel_pad idle = {.connected = 1};
-    int64_t now = 1000;
-    panel_app_tick(&app, &idle, now);
-    wait_finished(&m, 1); /* Initial TASK_LOAD completes; nothing else is scheduled on this page. */
-    now += 16;
-    panel_app_tick(&app, &idle, now);
-    assert(app.online == 1);
-
-    pthread_mutex_lock(&m.mu);
-    m.fail_http = 1;
-    pthread_mutex_unlock(&m.mu);
-
-    panel_pad sq = {.connected = 1, .buttons = PANEL_BTN_SQUARE};
-    now += 16;
-    panel_app_tick(&app, &sq, now);
-    now += 16;
-    panel_app_tick(&app, &idle, now); /* schedule() submits the forget write */
-    wait_started(&m, 2);
-
-    assert(!strcmp(m.last_change_path, "/api/restored/forget"));
-    assert(app.config.restored_count == 2);
-
-    panel_app_destroy(&app);
-    applog_close(&log);
-    mock_destroy(&m);
+        pthread_mutex_lock(&m.mu);
+        m.fail_http = 0;
+        pthread_mutex_unlock(&m.mu);
+        panel_app_tick(&app, &square, now += 16);
+        panel_app_tick(&app, &idle, now += 16);
+        wait_reply(&app);
+        panel_app_tick(&app, &idle, now += 16);
+        assert(!strcmp(m.last_change_path, "/api/restored/forget"));
+        assert(app.page == LIBRARY && !app.config.restored_count && !app.original_config.restored_count);
+        panel_app_destroy(&app);
+        applog_close(&log);
+        mock_destroy(&m);
+    }
 }
 
 int main(void) {

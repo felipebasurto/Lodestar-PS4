@@ -717,9 +717,9 @@ static int parse_line(char *line, cat_pkg_t *p) {
         return -1;
     int named = nf == 10 + ns;
     memset(p, 0, sizeof(*p));
-    p->state = (int)state;
-    if (p->state != CAT_OK && p->state != CAT_BAD)
+    if (state != CAT_OK && state != CAT_BAD)
         return -1;
+    p->state = (int)state;
     p->size = size;
     p->mtime = mtime;
     if (field(p->category, sizeof(p->category), f[3]) || field(p->title_id, sizeof(p->title_id), f[4]) ||

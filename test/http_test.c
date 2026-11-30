@@ -318,8 +318,16 @@ int main(void) {
     CHECK(!strcmp(g_stub_call, "config") && !strcmp(g_stub_arg, "batch=1&restore_batch=5"));
     r = ask("GET /api/config HTTP/1.1\r\n\r\n");
     CHECK(status(r, "200") && strstr(r, "\"batch\""));
-    postw("/api/restored/forget", "");
-    CHECK(!strcmp(g_stub_call, "forget"));
+    r = postw("/api/restored/forget", "");
+    CHECK(status(r, "200") && strstr(r, "\"ok\":true") && !strcmp(g_stub_call, "forget"));
+    const char *forget_errors[] = {"Could not clear the restored package list. Try again.",
+                                   "No se pudo borrar la lista de paquetes devueltos. Inténtalo de nuevo."};
+    for (size_t i = 0; i < sizeof(forget_errors) / sizeof(forget_errors[0]); i++) {
+        g_stub_forget_error = forget_errors[i];
+        r = postw("/api/restored/forget", "");
+        CHECK(status(r, "400") && strstr(r, "\"ok\":false") && strstr(r, g_stub_forget_error));
+    }
+    g_stub_forget_error = NULL;
 
     printf("sending pkgs\n");
     /* writing files needs the panel's header (no other site can send it) */

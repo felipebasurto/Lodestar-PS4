@@ -482,7 +482,7 @@ function tKeys(file) {
       [{ busy: true, phase: 'scanning', drive: 'usb0', done: 3, total: 10 }, 'Scanning usb0', '3 of 10'],
       [{ busy: true, phase: 'registering', drive: 'usb0', title: 'Civ VII', title_id: 'CUSA28732', done: 2, total: 5, group: 1, groups: 3 }, 'Adding 2 of 5: Civ VII', 'Group 1/3'],
       [{ busy: true, phase: 'waiting_db' }, 'Waiting for PS4 system database', ''],
-      [{ busy: true, phase: 'restoring', drive: 'usb0', title: 'Old Game', title_id: 'CUSA00001', done: 1, total: 4 }, 'Restoring 1 of 4: Old Game', ''],
+      [{ busy: true, phase: 'restoring', drive: 'usb0', title: 'Old Game', title_id: 'CUSA00001', done: 1, total: 4 }, 'Restoring 1 of 4: Old Game · usb0', ''],
       [{ busy: true, phase: '', dlc_pending: [{ content_id: 'X', name: 'Map Pack', size: 1073741824, elapsed: 60 }] }, 'Installing add-ons', 'Map Pack (1.0 GB)']
     ];
     for (let i = 0; i < phases.length; i++) {
@@ -755,6 +755,9 @@ function tKeys(file) {
   ACTIVITY = { busy: true, phase: 'scanning', drive: 'usb0', done: 1, total: 4, title: '', title_id: '', group: 0, groups: 0, dlc_pending: [] };
   w.load(); await tick(); await tick();
   ok(d.getElementById('actbar').style.display === 'block' && d.getElementById('ab-text').textContent.includes('Scanning usb0'), 'legacy actbar shows the scan');
+  ACTIVITY = { busy: true, phase: 'restoring', drive: 'internal storage', done: 1, total: 2, title: 'Old Game', title_id: 'CUSA00001', dlc_pending: [] };
+  w.load(); await tick(); await tick();
+  ok(d.getElementById('ab-text').textContent.includes('Old Game · internal storage'), 'legacy restore progress identifies the actual drive');
   ACTIVITY = { busy: false, phase: '', drive: '', title: '', title_id: '', done: 0, total: 0, group: 0, groups: 0, dlc_pending: [] };
   w.load(); await tick(); await tick();
   ok(d.getElementById('actbar').style.display === 'none', 'legacy actbar hides when idle');

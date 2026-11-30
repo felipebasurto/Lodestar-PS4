@@ -21,8 +21,18 @@ for f in "${SRC[@]}"; do
         rule "a write or delete into /system_data/priv/mms"
 done
 # Foreground user must never be queried unchecked (REG-6 / P4N-28).
-grep -n 'sceUserServiceGetForegroundUser(' "${SRC[@]}" | grep -vE 'int rc = sceUserServiceGetForegroundUser\(|int sceUserServiceGetForegroundUser\(' &&
-    rule "unchecked sceUserServiceGetForegroundUser() call (it must go through foreground_user_id: rc checked, user a real profile)"
+awk '
+    FNR == 1 { in_check = 0 }
+    /^static int foreground_user_id\(/ { in_check = 1 }
+    /^}/ { in_check = 0 }
+    /sceUserServiceGetForegroundUser\(/ &&
+        !/^int sceUserServiceGetForegroundUser\([^;]*\);$/ &&
+        !(in_check && /int rc = sceUserServiceGetForegroundUser\(&user\)/) {
+        print FILENAME ":" FNR ": " $0
+        bad = 1
+    }
+    END { exit bad }
+' "${SRC[@]}" || rule "sceUserServiceGetForegroundUser must go through foreground_user_id (REG-6)"
 grep -q 'sys->user <= 0xFF' panel-app/main.c ||
     rule "panel-app/main.c must reject user <= 0xFF from sceUserServiceGetInitialUser (P4N-28)"
 
