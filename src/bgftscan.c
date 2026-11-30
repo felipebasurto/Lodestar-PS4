@@ -31,6 +31,18 @@ static int task_dir_id(const char *name, uint32_t first, uint32_t last, uint32_t
     return 1;
 }
 
+int bgft_addon_task(const char *dir, const char *name) {
+    static const char *const files[] = {"ac.pkg", "ac.pbm"};
+    for (int i = 0; i < 2; i++) {
+        char p[512];
+        struct stat st;
+        int n = snprintf(p, sizeof(p), "%s/%s/%s", dir, name, files[i]);
+        if (n > 0 && (size_t)n < sizeof(p) && !lstat(p, &st))
+            return 1;
+    }
+    return 0;
+}
+
 /* Same 1 MiB cap as the daemon's task reads: a PDB larger than that is not a game task
  * PS4Mount is willing to trust. */
 static uint8_t *read_task(const char *path, size_t *len) {
@@ -191,6 +203,8 @@ void bgftscan_load(bgftscan_t *s, const char *dir, uint32_t first, uint32_t last
         mark_used(s, id);
         if (id < first)
             continue; /* install task of the first game id: occupancy only, never a game entry */
+        if (bgft_addon_task(dir, e->d_name))
+            continue; /* REG-14 */
         int npath = snprintf(path, sizeof(path), "%s/%s/d0.pdb", dir, e->d_name);
         if (npath < 0 || (size_t)npath >= sizeof(path))
             continue;

@@ -58,25 +58,54 @@ Check: test (memory ownership and boundary arithmetic). Test: `test/unit.c` › 
 compile boundary `test/sdkcheck.sh`.
 Source: rewrite memory audit 2026-11-25.
 
-### REG-6: user-dependent system calls require a verified non-zero foreground user
+### REG-6: user-dependent system calls require a verified non-zero user
 Before launching an application (`sceLncUtilLaunchApp`) or queuing a user-owned installer
 task (`install_pkg` / BGFT), Lodestar must initialize the output user ID to an invalid
 sentinel (`-1`), check the return code of `sceUserServiceGetForegroundUser`, and verify
 that the returned user ID is strictly valid (`rc == 0` and `user_id > 0xFF`).
-If UserService cannot verify a user, including after EPERM, defer installation. Directory presence,
-profile recency and ties in modification times provide no authorization. During the same payload run,
-retry a pending received package when UserService can verify a user, within STORE-4's retention limit.
+The process the payload runs in may be refused the user service altogether (firmware 14.00:
+`sceUserServiceInitialize` answers EPERM for every priority, also with ShellCore's authority id, and
+every later query answers `0x80960002`). For installer tasks only, a second source is accepted: the
+user the native panel app got from its own `sceUserServiceGetInitialUser` (`rc == 0`, `> 0xFF`) and
+sends with each of its requests (`X-Lodestar-User: <8 hex digits>`). It is read from a loopback peer
+only, must be exactly 8 hex digits and pass the same predicate, lives in memory for this payload run
+and is never written down. Lodestar's own query comes first; launching an app never uses the
+announced user.
+With neither source, defer installation. Directory presence, profile recency and ties in
+modification times provide no authorization. During the same payload run, retry a pending received
+package and the pending add-ons when a user is verified, within STORE-4's retention limit.
 Launching or installing with user `0` or an unchecked/failed user query is forbidden:
 on PS4, launching with `user_id = 0` causes ShellCore to look up `tbl_appbrowse_0000000000`
 in `app.db`, fail with `no such table`, emit `DbCorruptionOccured` and write
 `/system_data/priv/mms/app.db-corrupt`.
-The one function that answers it is `foreground_user_id` in `src/main.c` (rule in
-`boot_fg_user_valid`, `src/bootplan.h`); the panel-app launch (P4N-28), the DLC install and a received
-install all go through it, and `test/policy.sh` rejects any other call of the query.
+The one function that makes the query is `foreground_user_id` in `src/main.c` (rule in
+`boot_fg_user_valid`, `src/bootplan.h`), and `test/policy.sh` rejects any other call of it. The
+panel-app launch (P4N-28) uses it directly; the DLC install and a received install go through
+`install_user_id`, which adds the announced user (`web_user_header`, `src/webnet.h`).
 Check: test (keep bar 2: data loss; keep bar 5: real hardware regression). Test:
-`test/fw_sim.c` (built with `-DSTRICT_FIRST_RUN_SAFETY`) and `test/panel_restore_contract_test.py`;
-compile boundary `test/sdkcheck.sh`.
-Source: firmware 14.00 Lodestar 3.1.0-rc.3 incident (`tbl_appbrowse_0000000000`).
+`test/fw_sim.c` (built with `-DSTRICT_FIRST_RUN_SAFETY`), `test/web_test.c`, `test/panel_api_test.c`
+and `test/panel_restore_contract_test.py`; compile boundary `test/sdkcheck.sh`.
+Source: firmware 14.00 Lodestar 3.1.0-rc.3 incident (`tbl_appbrowse_0000000000`); firmware 14.00
+probe of the payload's process, 2026-11-30 (EPERM), and the user's decision that add-ons must install.
+
+### REG-13: an add-on that cannot be installed yet never sends its game back to registration
+An add-on the system installs makes its title "to register" only when registering again could install
+it: it is not installed, not given up or under way in this run, and there is a user to install it for
+(REG-6). Without a user the game is added and left alone, and Lodestar says once to open the app on
+the console; when the app announces a user, one scan installs what was waiting. An install refused
+because the add-on folder cannot be detached is given up for the run.
+Check: test (keep bar 3: ordering; keep bar 5: real hardware regression). Test: `test/fw_sim.c`.
+Source: firmware 14.00 Lodestar 3.1.0-rc.7, 2026-11-30: with no user, Call of Duty Black Ops and
+Black Ops II were registered again every 10 s scan, without end.
+
+### REG-14: an add-on's install task is never taken for a game task
+The installer keeps its add-on tasks in the same folder as game tasks, and they name the game's title
+ID. A task folder holding `ac.pkg` or `ac.pbm` is an add-on's: it is never read, checked, rewritten or
+removed as a game task, and its ID still counts as taken.
+Check: test (keep bar 5: real hardware regression). Test: `test/unit.c`.
+Source: firmware 14.00, 2026-11-30: right after installing Black Ops add-ons, both games were added
+again ("no game task naming its pkg"), the add-on tasks were overwritten and the console was asked to
+restart a second time.
 
 ### REG-7: system database corruption markers and klog events latch an immediate halt
 If `/system_data/priv/mms/app.db-corrupt` (or `appinfo.db-corrupt` / `addcont.db-corrupt`)

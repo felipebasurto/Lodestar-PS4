@@ -27,6 +27,10 @@ extern int panel_host_api_port(void);
 
 static int64_t now_ms(void) { return panel_mono_ms(); }
 
+static int32_t g_user; /* 0: none; set once, before the request threads */
+
+void api_set_user(int32_t user) { g_user = user > 0xFF ? user : 0; }
+
 static int stopped(const int *stop) {
     return stop && __atomic_load_n(stop, __ATOMIC_ACQUIRE);
 }
@@ -101,12 +105,15 @@ response api_exchange_ex(int fd, const char *path, const char *form, size_t limi
     int64_t until = now_ms() + timeout_ms;
     char header[2048];
     size_t form_size = form ? strlen(form) : 0;
+    char user[32] = "";
+    if (g_user)
+        snprintf(user, sizeof(user), "X-Lodestar-User: %08x\r\n", (unsigned)g_user);
     int len = snprintf(header, sizeof(header),
                        "%s %s HTTP/1.1\r\nHost: 127.0.0.1:%d\r\nConnection: close\r\n"
-                       "%sContent-Length: %zu\r\n\r\n",
+                       "%s%sContent-Length: %zu\r\n\r\n",
                        form ? "POST" : "GET", path, API_CONNECT_PORT,
                        form ? "X-Lodestar: 1\r\nContent-Type: application/x-www-form-urlencoded\r\n" : "",
-                       form_size);
+                       user, form_size);
     if (len < 0 || (size_t)len >= sizeof(header) || !send_all(fd, header, (size_t)len, until, stop) ||
         (form_size && !send_all(fd, form, form_size, until, stop)))
         return (response){0};

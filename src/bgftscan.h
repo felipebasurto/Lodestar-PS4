@@ -27,6 +27,9 @@ typedef struct {
     uint64_t pdb_bytes;
 } bgftscan_t;
 
+/* REG-14: 1 when the task folder <dir>/<name> is an add-on's install task. */
+int bgft_addon_task(const char *dir, const char *name);
+
 void bgftscan_init(bgftscan_t *s);
 void bgftscan_free(bgftscan_t *s);
 /* Reads every numeric task directory in [first,last] once. A missing directory is a valid

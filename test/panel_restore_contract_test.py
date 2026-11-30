@@ -37,6 +37,7 @@ COMMON = r"""
 #define MAX_TITLES 3
 #define BATCH_QUIET 1
 static int spanish, scans, query_rc, query_id, queued, warnings;
+static uint32_t g_app_user, queued_user;
 static char first_notice[256], last_notice[256], progress[48], g_inst_path[PATH_MAX];
 static pthread_mutex_t g_inst_mu = PTHREAD_MUTEX_INITIALIZER;
 static uint64_t now;
@@ -48,6 +49,7 @@ static void notify(const char *fmt, ...) {
     vsnprintf(first_notice, sizeof(first_notice), fmt, ap);
     va_end(ap);
 }
+#define notify_detail notify /* panel only (P4N-9): same record */
 static void notify_kind(int kind, const char *fmt, ...) {
     warnings += kind == NOTIFY_WARN;
     va_list ap;
@@ -73,8 +75,10 @@ static const char *pkg_url(const char *tid, const char *kind, const char *path, 
     return path;
 }
 static int install_pkg(const char *path, const char *title, uint32_t user, char *msg, size_t n) {
-    assert(!strcmp(path, "pending.pkg") && !strcmp(title, "Game") && user == 0x1b41e6e4);
+    assert(!strcmp(path, "pending.pkg") && !strcmp(title, "Game"));
+    assert(user == (query_rc ? g_app_user : 0x1b41e6e4u));
     queued++;
+    queued_user = user;
     snprintf(msg, n, "queued");
     return 1;
 }
@@ -184,12 +188,26 @@ int main(void) {
     assert(queued == 1 && !*g_inst_path);
     install_received();
     assert(queued == 1);
+
+    /* REG-6: the query is refused for good (EPERM): only the panel app's user installs, and
+     * never a pseudo user. */
+    put("pending.pkg");
+    snprintf(g_inst_path, sizeof(g_inst_path), "pending.pkg");
+    query_rc = (int)0x80020001u;
+    query_id = -1;
+    g_app_user = 0xFF;
+    install_received();
+    assert(queued == 1 && *g_inst_path);
+    g_app_user = 0x1a2b3c4d;
+    now += 10000;
+    install_received();
+    assert(queued == 2 && queued_user == 0x1a2b3c4du && !*g_inst_path);
 }
 """
 
 parts = [
     COMMON, RESTORE_TYPES, COLLECT,
-    *(extract(MAIN, name) for name in ("foreground_user_id", "install_received", "app_restored_forget",
+    *(extract(MAIN, name) for name in ("foreground_user_id", "install_user_id", "install_received", "app_restored_forget",
                                       "root_label", "restore_pending_path", "restore_track", "restore_untrack",
                                       "restore_destinations", "run_restore")),
     *(extract(VIEW, name) for name in ("action_name", "format_activity_line")),

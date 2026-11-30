@@ -63,6 +63,7 @@ GoldHEN's FTP reports the size of files over 4 GB modulo 4 GiB; the console itse
 | `[reg] <TID>: BGFT game task 0000fXXX written` / `updated` | The game task was written: a restart is needed before it plays |
 | `[reg] AppInstallAll=0x00000000: …` | The system registered the title |
 | `[dlc] <content id>: installing …`, `installed` | An add-on installed through BGFT |
+| `[dlc] <content id>: waiting, no verified user …`, `[main] the panel app announced the signed-in user` | The payload's process is refused the user service: add-ons and received packages wait until the Lodestar app is opened on the console (REG-6) |
 | `[delete] delete screen open …`, `<TID> deleted on the console`, `… deleted (N bytes)` | A delete on the console and the files it removed |
 | `[upload] receiving …`, `received`, `the transfer stopped after …` | A pkg sent from the panel |
 | klog `invalid content_url`, `0x80990019`, `APP_VER disagree` | BGFT refused the task's path, has no task (restart needed), or the update's version differs from the registered one |

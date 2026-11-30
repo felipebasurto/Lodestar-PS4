@@ -45,6 +45,7 @@
 #include "autorun.h"
 #include "badpatch.h"
 #include "bgftscan.h"
+#include "dlclic.h"
 #include "build.h"
 #include "catalog.h"
 #include "catsnap.h"
@@ -96,9 +97,8 @@
 #define MAX_DLC 64
 #define BATCH_QUIET 10 /* seconds without writes to the system databases between groups */
 #define MAX_DLC_TIDS 8
-/* Add-ons up to this size are installed with BGFT, not mounted: only the system
- * may write their record in addcont.db, which the game and its information page
- * read. Most are 1-2 MB licenses (some with a little data); copying them costs nothing. */
+/* Add-ons up to this size are installed with BGFT, not mounted (P4N-25). Most are 1-2 MB
+ * licenses (some with a little data); copying them costs nothing. */
 #define DLC_INSTALL_MAX (256ull << 20)
 
 /* Where add-ons are served from. OFF: none. EXTERNAL (the default): every add-on is
@@ -390,6 +390,30 @@ static int foreground_user_id(uint32_t *out, const char *who) {
         return -1;
     }
     return 0;
+}
+
+/* REG-6: the user the panel app announced in this run (0: none), and whether the main loop
+ * has still to act on it. Web workers write them. */
+static uint32_t g_app_user;
+static int g_app_user_new;
+/* P4N-9: this scan already popped up what it added. */
+static int g_outcome_said;
+
+/* REG-13: an add-on is waiting for a user, and whether that was already said. */
+static int g_dlc_waiting, g_dlc_waiting_said;
+
+void app_user_announced(uint32_t user) {
+    if (__atomic_exchange_n(&g_app_user, user, __ATOMIC_ACQ_REL) == user)
+        return;
+    printf("[main] the panel app announced the signed-in user 0x%08x\n", (unsigned)user);
+    __atomic_store_n(&g_app_user_new, 1, __ATOMIC_RELEASE);
+}
+
+/* REG-6: the user an installer task may name: the system's answer, else the panel app's. */
+static int install_user_id(uint32_t *out) {
+    if (!foreground_user_id(out, NULL))
+        return 0;
+    return boot_launch_user(0, (int32_t)__atomic_load_n(&g_app_user, __ATOMIC_ACQUIRE), out) ? 0 : -1;
 }
 
 /* REG-7: read-only check for system DB corruption markers or latched klog/error state. */
@@ -996,7 +1020,7 @@ static int dlc_cmp(const void *a, const void *b) {
 
 /* Decides per add-on whether it is installed via BGFT or mounted externally (P4N-25).
  * Pure license-only (0x1c, <= 256 MiB) add-ons for a title with no 0x1b data packs install
- * via BGFT even in external mode so the system records them in addcont.db. */
+ * via BGFT even in external mode. */
 static void dlc_finalize_modes(title_src_t *t, const config_t *cfg) {
     t->ndlc_tids = 0;
     if (!t->ndlc)
@@ -1830,8 +1854,6 @@ static int dlc_installed_ids(const char *dtid, const char *cid) {
     return !lstat(p, &st) && S_ISREG(st.st_mode);
 }
 
-static int dlc_installed(const dlc_src_t *a) { return dlc_installed_ids(a->pkg.title_id, a->pkg.content_id); }
-
 /* Add-ons the system's installer would not take in this run: the game goes on without
  * them (and is not registered again for them on every scan); the next PS4Mount tries
  * again, after the restart a new game needs anyway. */
@@ -1846,80 +1868,120 @@ static int dlc_failed(const char *content_id) {
     return 0;
 }
 
-/* Add-ons the installer would not take in an earlier load, with the size and digest of the
- * pkg they were: they are not tried again until that pkg changes, so a backup the system
- * refuses is not installed again at every load. Delete the file to try them all again. */
-#define MAX_DLC_REFUSED 256
-#define DLC_REFUSED_LIST STATE_DIR "/dlcfail.txt"
+/* Add-ons kept across loads, with the size and digest of the pkg they were, so a changed pkg
+ * counts as another one. dlc-refused.txt: the installer would not take them, and they are not
+ * tried again until the pkg changes (delete the file to try them all again).
+ * dlc-license.txt: license-only add-ons whose license the system wrote (P4N-34). */
+#define MAX_DLC_LISTED 256
 typedef struct {
     char content_id[40];
     uint64_t size;
     char digest[65];
-} dlc_refused_t;
-static dlc_refused_t g_dlc_refused[MAX_DLC_REFUSED];
-static int g_ndlc_refused, g_dlc_refused_loaded;
+} dlc_entry_t;
+typedef struct {
+    const char *path;
+    dlc_entry_t item[MAX_DLC_LISTED];
+    int n, loaded;
+} dlc_list_t;
+static dlc_list_t g_dlc_refused = {.path = STATE_DIR "/dlc-refused.txt"};
+static dlc_list_t g_dlc_licensed = {.path = STATE_DIR "/dlc-license.txt"};
 
 static void dlc_hex(const uint8_t d[32], char out[65]) {
     for (int i = 0; i < 32; i++)
         snprintf(out + i * 2, 3, "%02x", d[i]);
 }
 
-static void dlc_refused_load(void) {
-    if (g_dlc_refused_loaded)
+static void dlc_list_load(dlc_list_t *l) {
+    if (l->loaded)
         return;
-    g_dlc_refused_loaded = 1;
-    FILE *f = fopen(DLC_REFUSED_LIST, "r");
+    l->loaded = 1;
+    FILE *f = fopen(l->path, "r");
     char line[160];
     if (!f)
         return;
-    while (g_ndlc_refused < MAX_DLC_REFUSED && fgets(line, sizeof(line), f)) {
-        dlc_refused_t *r = &g_dlc_refused[g_ndlc_refused];
+    while (l->n < MAX_DLC_LISTED && fgets(line, sizeof(line), f)) {
+        dlc_entry_t *r = &l->item[l->n];
         unsigned long long sz = 0;
         line[strcspn(line, "\r\n")] = 0;
         if (sscanf(line, "%39s %llu %64s", r->content_id, &sz, r->digest) == 3) {
             r->size = sz;
-            g_ndlc_refused++;
+            l->n++;
         }
     }
     fclose(f);
 }
 
-static int dlc_refused(const dlc_src_t *a) {
-    char dig[65];
-    dlc_refused_load();
-    dlc_hex(a->pkg.digest, dig);
-    for (int i = 0; i < g_ndlc_refused; i++)
-        if (!strcmp(g_dlc_refused[i].content_id, a->pkg.content_id) && g_dlc_refused[i].size == a->pkg.pkg_size &&
-            !strcmp(g_dlc_refused[i].digest, dig))
-            return 1;
-    return 0;
+static const dlc_entry_t *dlc_list_find(dlc_list_t *l, const char *content_id) {
+    dlc_list_load(l);
+    for (int i = 0; i < l->n; i++)
+        if (!strcmp(l->item[i].content_id, content_id))
+            return &l->item[i];
+    return NULL;
 }
 
-static void dlc_refused_add(const dlc_src_t *a) {
-    dlc_refused_load();
+/* 1 when the list holds this very pkg. */
+static int dlc_listed(dlc_list_t *l, const dlc_src_t *a) {
+    const dlc_entry_t *r = dlc_list_find(l, a->pkg.content_id);
+    char dig[65];
+    dlc_hex(a->pkg.digest, dig);
+    return r && r->size == a->pkg.pkg_size && !strcmp(r->digest, dig);
+}
+
+static void dlc_list_add(dlc_list_t *l, const dlc_src_t *a) {
+    dlc_list_load(l);
     int i;
-    for (i = 0; i < g_ndlc_refused; i++)
-        if (!strcmp(g_dlc_refused[i].content_id, a->pkg.content_id))
+    for (i = 0; i < l->n; i++)
+        if (!strcmp(l->item[i].content_id, a->pkg.content_id))
             break;
-    if (i == g_ndlc_refused) {
-        if (i >= MAX_DLC_REFUSED) { /* the oldest makes room */
-            memmove(&g_dlc_refused[0], &g_dlc_refused[1], sizeof(g_dlc_refused[0]) * (MAX_DLC_REFUSED - 1));
-            i = MAX_DLC_REFUSED - 1;
+    if (i == l->n) {
+        if (i >= MAX_DLC_LISTED) { /* the oldest makes room */
+            memmove(&l->item[0], &l->item[1], sizeof(l->item[0]) * (MAX_DLC_LISTED - 1));
+            i = MAX_DLC_LISTED - 1;
         } else {
-            g_ndlc_refused++;
+            l->n++;
         }
     }
-    dlc_refused_t *r = &g_dlc_refused[i];
+    dlc_entry_t *r = &l->item[i];
     snprintf(r->content_id, sizeof(r->content_id), "%s", a->pkg.content_id);
     r->size = a->pkg.pkg_size;
     dlc_hex(a->pkg.digest, r->digest);
-    FILE *f = fopen(DLC_REFUSED_LIST, "w");
+    FILE *f = fopen(l->path, "w");
     if (!f)
         return;
-    for (int k = 0; k < g_ndlc_refused; k++)
-        fprintf(f, "%s\t%llu\t%s\n", g_dlc_refused[k].content_id, (unsigned long long)g_dlc_refused[k].size,
-                g_dlc_refused[k].digest);
+    for (int k = 0; k < l->n; k++)
+        fprintf(f, "%s\t%llu\t%s\n", l->item[k].content_id, (unsigned long long)l->item[k].size, l->item[k].digest);
     fclose(f);
+}
+
+static void license_idx_path(const char *content_id, char *out, size_t n) {
+    snprintf(out, n, "/user/license/free%.19s.idx", content_id);
+}
+
+static int license_listed(const char *content_id) {
+    char p[96];
+    size_t len = 0;
+    license_idx_path(content_id, p, sizeof(p));
+    uint8_t *idx = read_all(p, &len);
+    int listed = lic_idx_lists(idx, len, content_id);
+    mem_free(idx);
+    return listed;
+}
+
+/* P4N-34: the system wrote the license since `before` was taken (had: the idx was there). */
+static int license_written(const char *content_id, int had, const struct stat *before) {
+    char p[96];
+    struct stat now;
+    license_idx_path(content_id, p, sizeof(p));
+    if (stat(p, &now) || (had && now.st_mtime == before->st_mtime && now.st_size == before->st_size))
+        return 0;
+    return license_listed(content_id);
+}
+
+/* Installed: a copy in /user/addcont, or for a license-only add-on the license (P4N-34). */
+static int dlc_installed(const dlc_src_t *a) {
+    if (dlc_installed_ids(a->pkg.title_id, a->pkg.content_id))
+        return 1;
+    return !a->data && dlc_listed(&g_dlc_licensed, a) && license_listed(a->pkg.content_id);
 }
 
 /* Big add-ons being installed: the system copies them in the background, minutes for a
@@ -1964,12 +2026,21 @@ static int dlc_ready(const title_info_t *t) {
     char p[PATH_MAX];
     for (int i = 0; i < t->ndlc; i++) {
         const title_dlc_t *d = &t->dlc[i];
-        if (d->install && (dlc_failed(d->content_id) || dlc_pending(d->content_id)))
+        if (d->install) {
+            int given_up = dlc_failed(d->content_id) || dlc_pending(d->content_id);
+            int installed = !given_up && (dlc_installed_ids(d->title_id, d->content_id) ||
+                                          (dlc_list_find(&g_dlc_licensed, d->content_id) && license_listed(d->content_id)));
+            uint32_t user;
+            int have_user = !given_up && !installed && !install_user_id(&user);
+            if (boot_dlc_needs_register(given_up, installed, have_user))
+                return 0;
+            g_dlc_waiting |= !given_up && !installed; /* REG-13: no user to install it for */
             continue;
+        }
         snprintf(p, sizeof(p), HOLD_DIR "/addcont/%s/%s/ac.pkg", d->title_id, d->content_id + 20);
-        if (!d->install && g_scan_m.active && is_usb_storage_path(t->dir))
+        if (g_scan_m.active && is_usb_storage_path(t->dir))
             g_scan_m.usb_stat++;
-        if (d->install ? !dlc_installed_ids(d->title_id, d->content_id) : !exists(p))
+        if (!exists(p))
             return 0;
     }
     return 1;
@@ -2089,8 +2160,11 @@ static void bgftscan_invalidate(void) { g_bgftscan.usable = 0; }
 /* Fresh positive evidence for one task id: canonical title identity, or the legacy
  * /user/app path shape older tasks carry. Used to keep snapshot hits honest before mutation. */
 static int bgft_task_identifies(uint32_t id, const char *tid) {
-    char p[64];
-    snprintf(p, sizeof(p), BGFT_DIR "/%08x/d0.pdb", id);
+    char p[64], name[16];
+    snprintf(name, sizeof(name), "%08x", id);
+    if (bgft_addon_task(BGFT_DIR, name)) /* REG-14 */
+        return 0;
+    snprintf(p, sizeof(p), BGFT_DIR "/%s/d0.pdb", name);
     size_t len;
     uint8_t *data = id ? read_all(p, &len) : NULL;
     if (!data)
@@ -2129,7 +2203,7 @@ static uint32_t bgft_find(const char *tid) {
     while (d && !found && (e = readdir(d))) {
         char *end;
         unsigned long id = strtoul(e->d_name, &end, 16);
-        if (*end || id < BGFT_FIRST || id > BGFT_LAST)
+        if (*end || id < BGFT_FIRST || id > BGFT_LAST || bgft_addon_task(BGFT_DIR, e->d_name))
             continue;
         if (g_scan_m.active)
             g_scan_m.bgft_dirs++;
@@ -2260,25 +2334,27 @@ static int place_bgft(title_src_t *t, const buf_t *json, const patch_ref_t *pr) 
 static void pump_events(int ms);
 
 /* Installs a small add-on with the system's installer and waits for it (a minute at
- * most): the system copies the pkg into /user/addcont and writes its addcont.db record. */
+ * most): a data add-on is copied into /user/addcont, a license-only one only gets its
+ * license written (P4N-34). */
 /* 0 when installed, 1 when the installer would not take it now, 2 when it already would
  * not earlier in this run (see g_dlc_failed: said once). */
 static uint64_t free_bytes(const char *dir);
 
-/* 0 installed, 1 refused (tried again at the next load), 2 skipped, 3 started in the background. */
+/* 0 installed, 1 refused (kept in dlc-refused.txt), 2 skipped, 3 started in the background,
+ * 4 waiting for a user (REG-13). */
 static int dlc_install(dlc_src_t *a) {
     if (dlc_installed(a))
         return 0;
     if (dlc_failed(a->pkg.content_id))
         return 2;
-    if (dlc_refused(a)) { /* the same pkg was refused before: not again at every load */
+    if (dlc_listed(&g_dlc_refused, a)) { /* the same pkg was refused before: not again at every load */
         if (g_ndlc_failed < MAX_DLC_FAILED)
             snprintf(g_dlc_failed[g_ndlc_failed++], sizeof(g_dlc_failed[0]), "%s", a->pkg.content_id);
         return 2;
     }
     if (!a->pkg.pkg_size) {
         printf("[dlc] %s: a nonzero pkg whose header declares 0 bytes is damaged; not queued\n", a->pkg.content_id);
-        dlc_refused_add(a);
+        dlc_list_add(&g_dlc_refused, a);
         if (g_ndlc_failed < MAX_DLC_FAILED)
             snprintf(g_dlc_failed[g_ndlc_failed++], sizeof(g_dlc_failed[0]), "%s", a->pkg.content_id);
         return 2;
@@ -2298,8 +2374,11 @@ static int dlc_install(dlc_src_t *a) {
         return 2;
     }
     uint32_t user;
-    if (foreground_user_id(&user, "dlc-install"))
-        return 1;
+    if (install_user_id(&user)) {
+        printf("[dlc] %s: waiting, no verified user: open the Lodestar app on the console\n", a->pkg.content_id);
+        g_dlc_waiting = 1;
+        return 4;
+    }
     char target[64], url[PATH_MAX + 8], msg[PATH_MAX + 64];
     snprintf(target, sizeof(target), "/user/addcont/%s", a->pkg.title_id);
     /* a folder mounted here by an older PS4Mount: the install must reach the real one.
@@ -2308,6 +2387,8 @@ static int dlc_install(dlc_src_t *a) {
     hold_path(expected, sizeof(expected), "addcont", a->pkg.title_id);
     if (detach_target(target, expected, 1)) {
         printf("[dlc] %s: install refused, its add-on folder could not be detached safely\n", a->pkg.content_id);
+        if (g_ndlc_failed < MAX_DLC_FAILED) /* REG-13: not again at every scan */
+            snprintf(g_dlc_failed[g_ndlc_failed++], sizeof(g_dlc_failed[0]), "%s", a->pkg.content_id);
         return 1;
     }
     if (dbguard_halt_active()) {
@@ -2317,6 +2398,10 @@ static int dlc_install(dlc_src_t *a) {
     const char *dlc_name = a->meta.title_valid ? a->meta.title : a->pkg.content_id;
     char kind[24];
     snprintf(kind, sizeof(kind), "ac-%.16s", a->pkg.content_id + 20);
+    char idx[96];
+    struct stat before = {0};
+    license_idx_path(a->pkg.content_id, idx, sizeof(idx));
+    int had_license = !stat(idx, &before);
     int task = install_pkg(pkg_url(a->pkg.title_id, kind, a->path, url, sizeof(url)),
                            dlc_name, user, msg, sizeof(msg));
     printf("[dlc] %s: %s\n", a->pkg.content_id, msg);
@@ -2332,14 +2417,20 @@ static int dlc_install(dlc_src_t *a) {
         pthread_mutex_unlock(&g_act_mu);
         return 3;
     }
-    for (int i = 0; task >= 0 && i < 120 && !dlc_installed(a); i++)
-        pump_events(500);
-    if (!dlc_installed(a)) {
+    int done = 0;
+    for (int i = 0; task >= 0 && i < 120 && !done; i++) {
+        done = a->data ? dlc_installed(a) : license_written(a->pkg.content_id, had_license, &before);
+        if (!done)
+            pump_events(500);
+    }
+    if (done && !a->data)
+        dlc_list_add(&g_dlc_licensed, a);
+    if (!done) {
         if (task >= 0)
             printf("[dlc] %s: not installed after a minute\n", a->pkg.content_id);
         if (g_ndlc_failed < MAX_DLC_FAILED)
             snprintf(g_dlc_failed[g_ndlc_failed++], sizeof(g_dlc_failed[0]), "%s", a->pkg.content_id);
-        dlc_refused_add(a); /* not tried again at every load until its pkg changes */
+        dlc_list_add(&g_dlc_refused, a); /* not tried again at every load until its pkg changes */
         return 1;
     }
     printf("[dlc] %s installed\n", a->pkg.content_id);
@@ -2357,7 +2448,7 @@ static void dlc_pending_check(void) {
             continue;
         }
         if (done)
-            notify_kind(NOTIFY_READY, TR("Add-on installed: %s", "DLC instalado: %s"), p->name);
+            notify_detail_kind(NOTIFY_READY, TR("Add-on installed: %s", "DLC instalado: %s"), p->name);
         else {
             printf("[dlc] %s: not installed after %d s, given up\n", p->content_id, DLC_PENDING_SECONDS);
             if (g_ndlc_failed < MAX_DLC_FAILED)
@@ -2371,7 +2462,7 @@ static void dlc_pending_check(void) {
 }
 
 /* Installs the small add-ons of a registered game. One the installer refuses does not
- * keep the game out of the library: it is said, and tried again at the next load. */
+ * keep the game out of the library: it is said. */
 static void install_title_dlc(title_src_t *t) {
     int left = 0, started = 0, newly_installed = 0;
     uint64_t bytes = 0;
@@ -2388,18 +2479,16 @@ static void install_title_dlc(title_src_t *t) {
             started++, bytes += t->dlc[i].pkg.pkg_size;
     }
     if (newly_installed)
-        notify_kind(NOTIFY_READY, TR("%s: %d add-on(s) installed and ready",
+        notify_detail_kind(NOTIFY_READY, TR("%s: %d add-on(s) installed and ready",
                                      "%s: %d DLC instalado(s) y listo(s)"),
                     t->name, newly_installed);
     if (started)
-        notify(TR("%s: installing %d big add-on(s) (%llu.%llu GB) in the background; each one is said when it is ready",
+        notify_detail(TR("%s: installing %d big add-on(s) (%llu.%llu GB) in the background; each one is said when it is ready",
                   "%s: instalando %d DLC grande(s) (%llu,%llu GB) en segundo plano; se avisa cuando cada uno esté listo"),
                t->name, started, (unsigned long long)(bytes * 10 >> 30) / 10, (unsigned long long)(bytes * 10 >> 30) % 10);
     if (left)
-        notify_kind(NOTIFY_WARN, TR("%s: %d add-on(s) could not be installed now; the game is added without them and they are tried again "
-                  "the next time Lodestar loads",
-                  "%s: %d DLC no se pudieron instalar ahora; el juego se añade sin ellos y se vuelven a intentar la "
-                  "próxima vez que cargues Lodestar"),
+        notify_kind(NOTIFY_WARN, TR("%s: %d add-on(s) could not be installed; the game is added without them",
+                  "%s: %d DLC no se pudieron instalar; el juego se añade sin ellos"),
                t->name, left);
 }
 
@@ -4100,7 +4189,7 @@ static int adopt_dir_pass(const char *root, const char *dir, int pass) {
                 printf("[scan] keep %s aside: %s\n", dst, strerror(errno));
                 continue;
             }
-            notify_kind(NOTIFY_READY, TR("New update for %s (v%s): the previous one was moved to ps4/%s/replaced",
+            notify_detail_kind(NOTIFY_READY, TR("New update for %s (v%s): the previous one was moved to ps4/%s/replaced",
                       "Nueva actualización de %s (v%s): la anterior se movió a ps4/%s/replaced"),
                    tid, ver, tid);
         }
@@ -4316,7 +4405,7 @@ static int adopt_root_pkgs(const char *root) {
     if (g_dlc_orphans && !same)
         write_file(seen, sig, strlen(sig), 0666);
     if (g_dlc_dupes)
-        notify(TR("%s: %d add-on copy(ies) were left in place because the game already has them",
+        notify_detail(TR("%s: %d add-on copy(ies) were left in place because the game already has them",
                   "%s: %d copia(s) de DLC se dejan donde están porque el juego ya las tiene"),
                root_label(root),
                g_dlc_dupes);
@@ -4436,7 +4525,7 @@ static int catalog_update(catalog_t *cat, const char *root, int fresh) {
      * the same, but without saying so: only a ps4 folder or a pkg announces the scan. */
     int announce = fresh && g_scan_manual_active && (has_candidates(root) || has_pkg(root));
     if (announce)
-        notify_kind(NOTIFY_DRIVE, TR("Scanning %s for PS4 games...", "Buscando juegos de PS4 en %s..."), root_label(root));
+        notify_detail_kind(NOTIFY_DRIVE, TR("Scanning %s for PS4 games...", "Buscando juegos de PS4 en %s..."), root_label(root));
     activity_set("scanning", root_label(root), NULL, NULL, 0, cat->npkgs, 0, 0);
     int before = cat->npkgs;
     g_walk_root = root;
@@ -4463,7 +4552,7 @@ static int catalog_update(catalog_t *cat, const char *root, int fresh) {
     }
     catalog_group(cat, NULL);
     if (announce && !cat->ngames) /* say so, as the ps4 folder scan does */
-        notify_kind(NOTIFY_DRIVE, TR("%s: no PS4 games found", "%s: no se encontraron juegos de PS4"), root_label(root));
+        notify_detail_kind(NOTIFY_DRIVE, TR("%s: no PS4 games found", "%s: no se encontraron juegos de PS4"), root_label(root));
     activity_clear();
     return cat->ngames > 0;
 }
@@ -4610,10 +4699,10 @@ static void scan_root(const char *root, int fresh, int reconnected, int more_roo
     }
     activity_set("scanning", label, NULL, NULL, 0, 0, 0, 0);
     if (fresh && g_scan_manual_active && !in_place())
-        notify_kind(NOTIFY_DRIVE, TR("Scanning %s for PS4 games...", "Buscando juegos de PS4 en %s..."), label);
+        notify_detail_kind(NOTIFY_DRIVE, TR("Scanning %s for PS4 games...", "Buscando juegos de PS4 en %s..."), label);
     int moved = (in_place() || dbguard_halt_active()) ? 0 : adopt_root_pkgs(root);
     if (moved && !fresh)
-        notify_kind(NOTIFY_DRIVE, TR("%s: %d new package(s) found", "%s: %d pkg(s) nuevo(s) encontrado(s)"), label, moved);
+        notify_detail_kind(NOTIFY_DRIVE, TR("%s: %d new package(s) found", "%s: %d pkg(s) nuevo(s) encontrado(s)"), label, moved);
     static title_t titles[MAX_TITLES];
     static char tids[MAX_TITLES][10];
     static uint64_t fps[MAX_TITLES];
@@ -4696,14 +4785,14 @@ static void scan_root(const char *root, int fresh, int reconnected, int more_roo
     }
     /* the totals for a scan asked in the panel; otherwise only what changed */
     if (fresh && g_scan_manual_active && !count)
-        notify_kind(NOTIFY_DRIVE, TR("%s: no PS4 games found", "%s: no se encontraron juegos de PS4"), label);
+        notify_detail_kind(NOTIFY_DRIVE, TR("%s: no PS4 games found", "%s: no se encontraron juegos de PS4"), label);
     else if (fresh && g_scan_manual_active)
         notify_kind(NOTIFY_DRIVE,
                     TR("%s: %d PS4 game(s) found, %d new or updated",
                        "%s: %d juego(s) de PS4 encontrado(s), %d nuevo(s) o actualizado(s)"),
                     label, count, pending);
     else if (pending)
-        notify_kind(NOTIFY_DRIVE, TR("%s: %d new or updated PS4 game(s)", "%s: %d juego(s) de PS4 nuevo(s) o actualizado(s)"),
+        notify_detail_kind(NOTIFY_DRIVE, TR("%s: %d new or updated PS4 game(s)", "%s: %d juego(s) de PS4 nuevo(s) o actualizado(s)"),
                     label, pending);
     /* games already in the library: keep them mounted */
     for (int i = 0; i < count; i++) {
@@ -4785,13 +4874,13 @@ static void scan_root(const char *root, int fresh, int reconnected, int more_roo
     int done = 0, ok = 0, group = 0, aborted = 0;
     int restart = 0; /* added games that wait for a restart (also when an earlier load marked it) */
     if (pilot_mode)
-        notify(TR("%s: pilot check - registering 1 of %d game(s) first before adding the rest",
+        notify_detail(TR("%s: pilot check - registering 1 of %d game(s) first before adding the rest",
                   "%s: prueba piloto - registrando primero 1 de %d juego(s) antes de añadir el resto"),
                label, pending);
     else if (grouped) {
         refresh_sandboxes();
         if (g_nsandboxes == 0)
-            notify_kind(NOTIFY_DRIVE, TR("%s: adding %d game(s) in %d groups...",
+            notify_detail_kind(NOTIFY_DRIVE, TR("%s: adding %d game(s) in %d groups...",
                                          "%s: añadiendo %d juego(s) en %d grupos..."),
                         label, pending, groups);
         else
@@ -4834,7 +4923,7 @@ static void scan_root(const char *root, int fresh, int reconnected, int more_roo
                 buf_printf(&names, "%s%s", k ? ", " : "", titles[members[k]].name);
             refresh_sandboxes();
             if (g_nsandboxes == 0)
-                notify_kind(NOTIFY_DRIVE, TR("Group %d/%d (%d-%d of %d): %.120s",
+                notify_detail_kind(NOTIFY_DRIVE, TR("Group %d/%d (%d-%d of %d): %.120s",
                                              "Grupo %d/%d (%d-%d de %d): %.120s"),
                             group, groups, done + 1, done + n, pending,
                             names.data ? (const char *)names.data : "");
@@ -4939,6 +5028,7 @@ static void scan_root(const char *root, int fresh, int reconnected, int more_roo
                     pilot_confirmed = 1;
                 int reboot = needs_reboot(t->tid);
                 restart += reboot;
+                g_outcome_said |= !grouped && target_total == 1;
                 if (!grouped && reboot) {
                     if (target_total == 1)
                         notify_kind(NOTIFY_WARN, TR("%s added. Restart the console once to play it.%s",
@@ -4984,6 +5074,7 @@ static void scan_root(const char *root, int fresh, int reconnected, int more_roo
                           : g_breaker.mode == BREAKER_TRIPPED       ? "failed"
                                                                     : "pending");
     if (!pilot_mode && !aborted && pending > 1) {
+        g_outcome_said = 1;
         if (ok == pending)
             notify_kind(NOTIFY_READY,
                         TR("%s: done! %d game(s) added%s%s", "%s: ¡listo! %d juego(s) añadido(s)%s%s"),
@@ -6660,7 +6751,7 @@ static void readd_title(const char *tid) {
     if (g_nreadd_done < MAX_TITLES)
         snprintf(g_readd_done[g_nreadd_done++], 10, "%s", tid);
     pump_events(5000); /* let the system finish the refused launch */
-    notify(TR("%s (%s): adding it to the library again", "%s (%s): volviendo a añadirlo a la biblioteca"), name,
+    notify_detail(TR("%s (%s): adding it to the library again", "%s (%s): volviendo a añadirlo a la biblioteca"), name,
            g_readd_why);
     int rc = app_remove(tid, msg, sizeof(msg));
     printf("[reg] %s: removed to add it again: %s\n", tid, msg);
@@ -7028,7 +7119,7 @@ static int close_open_games(void) {
         return 0;
     for (int i = 0; i < n && i < 8; i++) {
         managed_t *m = managed_by(tids[i], NULL);
-        notify(TR("Closing %s to restore its original files", "Cerrando %s para restaurar sus archivos originales"), m ? m->name : tids[i]);
+        notify_detail(TR("Closing %s to restore its original files", "Cerrando %s para restaurar sus archivos originales"), m ? m->name : tids[i]);
         int rc = sceSystemServiceKillApp(ids[i], -1, 0, 0);
         printf("[restore] close %s (app 0x%08x): 0x%08x\n", tids[i], ids[i], rc);
     }
@@ -7148,10 +7239,10 @@ static void run_restore(char (*only)[10], int nonly, int remember) {
     restore_destinations(items, NULL, n, destinations, sizeof(destinations));
     activity_set("restoring", n == 1 ? destinations : NULL, NULL, NULL, 0, n, 0, 0);
     if (n == 1)
-        notify(TR("Removing %s from PS4 and returning its .pkg files to %s…",
+        notify_detail(TR("Removing %s from PS4 and returning its .pkg files to %s…",
                   "Quitando %s de la PS4 y devolviendo sus .pkg a %s…"), items[0].name, destinations);
     else
-        notify(TR("Returning .pkg files for %d games to %s (%d at a time)…",
+        notify_detail(TR("Returning .pkg files for %d games to %s (%d at a time)…",
                   "Devolviendo los .pkg de %d juegos a %s (en grupos de %d)…"),
                n, destinations, size);
     for (int i = 0; i < n; i += size) {
@@ -7270,7 +7361,7 @@ static void migrate_organized(void) {
     }
     if (!n)
         return;
-    notify(TR("Organize is off: moving the pkgs of %d game(s) back where they were",
+    notify_detail(TR("Organize is off: moving the pkgs of %d game(s) back where they were",
               "Organizar está apagado: devolviendo los pkgs de %d juego(s) a donde estaban"),
            n);
     run_restore(tids, n, 0);
@@ -7882,12 +7973,13 @@ static void install_received(void) {
     struct stat st;
     int missing = lstat(path, &st) || !S_ISREG(st.st_mode);
     uint32_t user;
-    if (!blocked && !missing && foreground_user_id(&user, warned ? NULL : "install-received")) {
+    if (!blocked && !missing && install_user_id(&user)) {
         next_check = now + 10000;
         if (!warned) {
             warned = 1;
-            notify_kind(NOTIFY_WARN, "%s", TR("Installation waiting for a verified PS4 user. Sign in to continue.",
-                                        "La instalación espera a un usuario verificado de PS4. Inicia sesión para continuar."));
+            printf("[install] waiting, no verified user: open the Lodestar app on the console\n");
+            notify_kind(NOTIFY_WARN, "%s", TR("Installation waiting: open the Lodestar app on the console to continue.",
+                                        "La instalación está esperando: abre la app Lodestar en la consola para continuar."));
         }
         return;
     }
@@ -7924,7 +8016,7 @@ static void install_received(void) {
                   "%s no se pudo instalar: el instalador del sistema lo rechazó (mira el log)"),
                title);
     } else
-        notify(TR("Installing %s: it shows on the home screen when it is done", "Instalando %s: aparece en la pantalla de inicio cuando termine"),
+        notify_detail(TR("Installing %s: it shows on the home screen when it is done", "Instalando %s: aparece en la pantalla de inicio cuando termine"),
                title);
 }
 
@@ -8695,11 +8787,14 @@ int main(void) {
         unmask_leftover();
     g_addcont_held_after_reload = orphaned_uninstall_found();
     protect_game_mounts();
-    notify_kind(NOTIFY_WARN, "%s", g_cfg.klog
-        ? TR("Game mounts paused. Move to another screen outside Delete or Storage.",
-             "Montaje de juegos en pausa. Cambia de pantalla fuera de Eliminar o Almacenamiento.")
-        : TR("Game mounts paused. Enable Read console events in Lodestar settings.",
-             "Montaje de juegos en pausa. Activa Leer eventos de consola en los ajustes de Lodestar."));
+    if (g_cfg.klog) /* P4N-9: it clears by itself */
+        notify_detail_kind(NOTIFY_WARN, "%s",
+                           TR("Game mounts paused. Move to another screen outside Delete or Storage.",
+                              "Montaje de juegos en pausa. Cambia de pantalla fuera de Eliminar o Almacenamiento."));
+    else
+        notify_kind(NOTIFY_WARN, "%s",
+                    TR("Game mounts paused. Enable Read console events in Lodestar settings.",
+                       "Montaje de juegos en pausa. Activa Leer eventos de consola en los ajustes de Lodestar."));
     dbguard_halt_active();
     coexist_publish();
     /* left behind if an earlier load stopped mid-check: removed before the panel can ask for one */
@@ -8752,6 +8847,17 @@ int main(void) {
             g_readd_tid[0] = 0;
             readd_title(tid);
             continue;
+        }
+        if (__atomic_exchange_n(&g_app_user_new, 0, __ATOMIC_ACQ_REL)) {
+            /* REG-13: one scan installs what was waiting for a user */
+            g_dlc_waiting = g_dlc_waiting_said = 0;
+            scan_request_why(0, SCAN_TRIG_ROUTINE);
+        }
+        if (g_dlc_waiting && !g_dlc_waiting_said) {
+            g_dlc_waiting_said = 1;
+            notify_kind(NOTIFY_WARN, "%s",
+                        TR("Add-ons are waiting to be installed: open the Lodestar app on the console",
+                           "Hay DLC sin instalar: abre la app Lodestar en la consola para instalarlos"));
         }
         install_received(); /* an app sent with "Send and install" */
         panel_app_step();
@@ -8807,6 +8913,7 @@ int main(void) {
                 scan_t0 = mono_ms();
                 ran_scan = 1;
                 migrate_organized(); /* organize off: the games it had organized, back in place */
+                g_outcome_said = 0;
                 scanned = scan_all(hard);
                 /* After a boot or a newly connected USB drive, announce once games are mounted and ready. */
                 static int ready_said;
@@ -8816,11 +8923,12 @@ int main(void) {
                         playable += g_managed[i].used && !needs_reboot(g_managed[i].tid);
                     if (playable) {
                         ready_said = 1;
-                        if (trig == SCAN_TRIG_DRIVE)
+                        if (trig == SCAN_TRIG_DRIVE && !g_outcome_said) /* P4N-9 */
                             notify_kind(NOTIFY_READY, TR("USB connected: %d game(s) ready to play",
                                                          "USB conectado: %d juego(s) listo(s) para jugar"), playable);
                         else
-                            notify_kind(NOTIFY_READY, TR("%d game(s) ready to play", "%d juego(s) listo(s) para jugar"), playable);
+                            notify_detail_kind(NOTIFY_READY, TR("%d game(s) ready to play", "%d juego(s) listo(s) para jugar"),
+                                               playable);
                     }
                 }
             } else if (manual)

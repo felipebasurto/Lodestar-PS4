@@ -11,6 +11,9 @@
 
 #include "stubs.h"
 #include "web.h"
+#include "webnet.h"
+
+extern uint32_t stub_announced_user;
 
 static int g_failed, g_checks;
 
@@ -27,6 +30,34 @@ static int status_is(const char *resp, const char *code) {
     char want[40];
     snprintf(want, sizeof(want), "HTTP/1.1 %s", code);
     return !strncmp(resp, want, strlen(want));
+}
+
+/* REG-6: only a well-formed real user id in the header block is an announcement. */
+static void test_user_header(void) {
+    static const struct {
+        const char *header;
+        uint32_t want;
+    } t[] = {
+        {"X-Lodestar-User: 1a2b3c4d\r\n", 0x1a2b3c4d},
+        {"x-lodestar-user:1A2B3C4D\r\n", 0x1a2b3c4d},
+        {"", 0},
+        {"X-Lodestar-User: 00000000\r\n", 0},
+        {"X-Lodestar-User: 000000ff\r\n", 0},
+        {"X-Lodestar-User: ffffffff\r\n", 0},
+        {"X-Lodestar-User: 80000000\r\n", 0},
+        {"X-Lodestar-User: 1a2b3c4\r\n", 0},
+        {"X-Lodestar-User: 1a2b3c4d5\r\n", 0},
+        {"X-Lodestar-User: 1a2b3c4d \r\n", 0},
+        {"X-Lodestar-User: -a2b3c4d\r\n", 0},
+        {"X-Lodestar-User: 1a2b3c4d\r\nX-Lodestar-User: 1a2b3c4d\r\n", 0},
+    };
+    printf("announced user header\n");
+    for (size_t i = 0; i < sizeof(t) / sizeof(t[0]); i++) {
+        char req[256];
+        snprintf(req, sizeof(req), "GET /api/status HTTP/1.1\r\n%s\r\n", t[i].header);
+        CHECK(web_user_header(req) == t[i].want);
+    }
+    CHECK(!web_user_header("POST /x HTTP/1.1\r\n\r\nX-Lodestar-User: 1a2b3c4d\r\n")); /* body, not a header */
 }
 
 /* Send req over an IPv6 loopback TCP connection and run the server end synchronously. */
@@ -104,6 +135,17 @@ int main(void) {
     printf("unix socket control: the panel header may write\n");
     CHECK(!ask_unix(req, resp, sizeof(resp)));
     CHECK(status_is(resp, "200 OK") && g_stub_calls == 1 && !strcmp(g_stub_call, "config"));
+
+    test_user_header();
+
+    static const char announce[] = "GET /api/agent HTTP/1.1\r\nX-Lodestar-User: 1a2b3c4d\r\n\r\n";
+    printf("a peer that is not this console cannot announce a user\n");
+    CHECK(!ask_v6(announce, resp, sizeof(resp)));
+    CHECK(!stub_announced_user);
+
+    printf("a local peer announces the user\n");
+    CHECK(!ask_unix(announce, resp, sizeof(resp)));
+    CHECK(stub_announced_user == 0x1a2b3c4d);
 
     printf("IPv6 peer: not the panel's IPv4 local network, so no write\n");
     CHECK(!ask_v6(req, resp, sizeof(resp)));

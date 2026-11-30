@@ -47,6 +47,10 @@ void app_rescan_hard(void) {
     char m[8];
     record("rescan-hard", NULL, m, sizeof(m));
 }
+uint32_t stub_announced_user;
+
+void app_user_announced(uint32_t user) { stub_announced_user = user; }
+
 void app_panel_close(void) {
 }
 

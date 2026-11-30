@@ -217,6 +217,25 @@ static void test_library_sizes(void) {
     }
 }
 
+/* REG-13: the rc.7 loop. Black Ops registered, its season pass not installed, no user: every
+ * scan answered "to register (add-ons)" and registered it again, without end. */
+static void test_dlc_waits_for_a_user(void) {
+    printf("add-ons waiting for a user do not send their game back to registration\n");
+    static const struct {
+        int given_up, installed, have_user, want;
+        const char *what;
+    } t[] = {
+        {0, 0, 0, 0, "no user: left alone, however many scans"},
+        {0, 0, 1, 1, "a user: registered once more, which installs it"},
+        {0, 1, 0, 0, "installed, no user"},
+        {0, 1, 1, 0, "installed"},
+        {1, 0, 1, 0, "given up or under way"},
+        {1, 0, 0, 0, "given up, no user"},
+    };
+    for (size_t i = 0; i < sizeof(t) / sizeof(t[0]); i++)
+        CHECK(boot_dlc_needs_register(t[i].given_up, t[i].installed, t[i].have_user) == t[i].want, "%s", t[i].what);
+}
+
 static void test_scan_gate_and_staging(void) {
     printf("scan gate, staging /user/app\n");
     /* Scan gate combinations */
@@ -382,6 +401,7 @@ int main(int argc, char **argv) {
     test_lock_and_first_start();
     test_foreground_user_and_panel_lifecycle();
     test_library_sizes();
+    test_dlc_waits_for_a_user();
     test_scan_gate_and_staging();
     test_scan_repetitions();
     test_rc3_timeline();

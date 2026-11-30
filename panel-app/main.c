@@ -545,6 +545,7 @@ static int app_session(ps4_sys *sys) {
         code = rc != 0 ? rc : -1;
         goto done;
     }
+    api_set_user(sys->user); /* REG-6: the payload cannot ask the system who is signed in */
     rc = scePadInit();
     if (rc < 0) {
         reason = "init_pad";

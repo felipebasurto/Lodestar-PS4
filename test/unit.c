@@ -13,6 +13,7 @@
 #include "bgftscan.h"
 #include "delete.h"
 #include "dlcvec.h"
+#include "dlclic.h"
 #include "build.h"
 #include "check.h"
 #include "crypto.h"
@@ -356,6 +357,12 @@ static void test_license(void) {
     CHECK(r2.len == 0xc00 && idx_count(&i2) == 2 && i2.len == 0x80);
     CHECK(!memcmp(r2.data + 0x400, a, 0x400) && !memcmp(r2.data + 0x800, b, 0x400));
     CHECK(!memcmp(idx_label(&i2, 1), dlc + 20, 16) && le64(idx_label(&i2, 1) + 0x10) == 0x800);
+
+    /* P4N-34: an add-on counts as licensed only when this prefix's idx lists its label */
+    CHECK(lic_idx_lists(i2.data, i2.len, dlc) && !lic_idx_lists(i1.data, i1.len, dlc));
+    CHECK(!lic_idx_lists(i2.data, i2.len, "UP0000-CUSA00001_00-TESTADDON0000002"));
+    CHECK(!lic_idx_lists(i2.data, i2.len, "UP0000-CUSA00002_00-TESTADDON0000001"));
+    CHECK(!lic_idx_lists(i2.data, i2.len - 1, dlc) && !lic_idx_lists(r2.data, r2.len, dlc));
 
     /* writing the game again replaces its slot and keeps the add-on */
     buf_t r3 = {0}, i3 = {0};
@@ -1334,6 +1341,19 @@ static void test_bgft_scan(void) {
     CHECK(e && e->malformed && e->error != 0);
     CHECK(!bgftscan_names(e, "/user/app/CUSA00003/app.pkg"));
     CHECK(!bgftscan_find(&scan, "CUSA00009"));
+    /* REG-14: an add-on's install task naming the same title is not the game's task */
+    snprintf(dir, sizeof(dir), "%s/0000f007", root);
+    CHECK(mkdir(dir, 0777) == 0);
+    snprintf(file, sizeof(file), "%s/d0.pdb", dir);
+    write_bin(file, three.data, three.len);
+    snprintf(file, sizeof(file), "%s/ac.pbm", dir);
+    write_bin(file, "x", 1);
+    bgftscan_load(&scan, root, 0xf001, 0xffff);
+    CHECK(scan.count == 3 && !bgftscan_find(&scan, "CUSA00004") && bgftscan_id_used(&scan, 0xf007));
+    CHECK(unlink(file) == 0);
+    snprintf(file, sizeof(file), "%s/d0.pdb", dir);
+    CHECK(unlink(file) == 0 && rmdir(dir) == 0);
+    bgftscan_load(&scan, root, 0xf001, 0xffff);
     /* BGFT-1/2: bytes written during the epoch are indexed synchronously, and removal by
      * task id drops only that task. */
     CHECK(bgftscan_update(&scan, 0xf007, one.data, one.len));

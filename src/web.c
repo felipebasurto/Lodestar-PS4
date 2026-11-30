@@ -198,6 +198,17 @@ static int may_write(int fd, const char *req) {
     return web_net_ok(a);
 }
 
+/* The panel app calls from this console: 127.0.0.0/8, or the host tests' local socket. */
+static int loopback_peer(int fd) {
+    struct sockaddr_storage ss;
+    socklen_t sl = sizeof(ss);
+    if (getpeername(fd, (struct sockaddr *)&ss, &sl))
+        return 0;
+    if (ss.ss_family == AF_UNIX)
+        return 1;
+    return ss.ss_family == AF_INET && ntohl(((struct sockaddr_in *)&ss)->sin_addr.s_addr) >> 24 == 127;
+}
+
 /* The body after what was read with the headers, up to len bytes. NULL on a short
  * read or when deadline_ms passes first (a trickle must not hold the one thread). */
 static uint8_t *read_body(int fd, const char *pre, size_t pre_len, size_t len, long long deadline_ms) {
@@ -966,6 +977,9 @@ static int web_read_request(int fd, web_req_t *r) {
         have = (size_t)length;
     char method[8] = "", path[1024] = "";
     sscanf(req, "%7s %1023s", method, path);
+    uint32_t announced = web_user_header(req);
+    if (announced && loopback_peer(fd))
+        app_user_announced(announced);
     int post = !strcmp(method, "POST");
     /* every POST changes something (a mount, a setting, the payload itself): the panel's
      * own requests only, so a page of another site cannot drive the console */

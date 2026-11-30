@@ -55,6 +55,9 @@ typedef struct {
 } response;
 
 enum { API_PORT = 8780 };
+/* The signed-in user the app got from the system; sent with every later request so the
+ * payload can install add-ons for it (REG-6). Call before the request threads start. */
+void api_set_user(int32_t user);
 /* fd is an already connected stream. It stays owned by the caller. */
 response api_exchange(int fd, const char *path, const char *form, size_t limit, int timeout_ms);
 response api_exchange_ex(int fd, const char *path, const char *form, size_t limit, int timeout_ms, const int *stop);

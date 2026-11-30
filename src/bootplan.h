@@ -44,6 +44,12 @@ static inline int boot_launch_user(int fg_rc, int32_t fg_user, uint32_t *out_use
     return 1;
 }
 
+/* REG-13: an add-on the system installs sends its game back to registration only when that
+ * could install it. Without a user it could not, and every scan would register it again. */
+static inline int boot_dlc_needs_register(int given_up, int installed, int have_user) {
+    return !given_up && !installed && have_user;
+}
+
 typedef struct {
     int mark_done;
     int set_opened;

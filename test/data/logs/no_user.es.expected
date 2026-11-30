@@ -1,0 +1,18 @@
+Archivo: test/data/logs/no_user.log  (3 líneas)
+Desde 2026-11-30 20:36:04 hasta 2026-11-30 21:10:00
+
+== Versión y consola
+  [main] firmware 14.00 (0x14008001), InstallAll present, TitleDir present, registration: AppInstallAll
+  0 arranque(s) de Lodestar en este log
+
+== Líneas por módulo
+  [main] 2  [dlc] 1
+
+== Qué hay que mirar
+  [WARN] Lodestar no sabe qué usuario hay en la consola (el sistema se lo niega al proceso del payload), así que no puede instalar DLC ni paquetes recibidos. Abre la app Lodestar en la consola: ella se lo dice.
+        2 vez/veces; primera línea: [main] dlc-install skipped: no valid foreground user (rc=0x80960002, user=-1)
+
+== Archivos temporales que Lodestar borró de la memoria interna
+  Ninguno.
+
+Resultado: 0 error(es) y 1 aviso(s) conocidos. Léelos arriba.

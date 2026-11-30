@@ -66,7 +66,30 @@ static void *run_abortable_exchange(void *arg) {
     return NULL;
 }
 
+/* REG-6: the app tells the payload who is signed in, and says nothing for a pseudo user. */
+static void check_user_header(int32_t user, const char *want) {
+    int fd[2];
+    assert(!socketpair(AF_UNIX, SOCK_STREAM, 0, fd));
+    api_set_user(user);
+    static const char reply[] = "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n";
+    assert(write(fd[1], reply, sizeof(reply) - 1) == (ssize_t)sizeof(reply) - 1);
+    response r = api_exchange(fd[0], "/api/status", NULL, 32, 2000);
+    assert(r.status == 200);
+    free(r.body);
+    char req[512] = {0};
+    assert(read(fd[1], req, sizeof(req) - 1) > 0);
+    if (want)
+        assert(strstr(req, want));
+    else
+        assert(!strstr(req, "X-Lodestar-User"));
+    close(fd[0]);
+    close(fd[1]);
+}
+
 int main(void) {
+    check_user_header(0x1a2b3c4d, "\r\nX-Lodestar-User: 1a2b3c4d\r\n");
+    check_user_header(0xFF, NULL);
+    check_user_header(-1, NULL);
     response r = exchange("HTTP/1.1 200 OK\r\nContent-Length: 33\r\nConnection: close\r\n\r\n"
                           "{\"ok\":true,\"message\":\"All saved\"}", 512);
     char message[32];

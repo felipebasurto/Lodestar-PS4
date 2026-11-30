@@ -2,6 +2,22 @@
 
 Lodestar (PS4Mount PS4 before 2.0.0) began as a PS4-only port of [PS4Mount](https://github.com/gasb07/ps4mount) by gasb07 (PS5); its versions start again at 0.1.0. The history of the original is in its project and in this repository's git history.
 
+## Unreleased
+
+- Add-ons the system installs, and "Send and install", work on consoles that refuse the user service to the payload's process: **open the Lodestar app on the console** and it tells Lodestar who is signed in. Needs the panel app of this build (02.03).
+- A game whose add-on is waiting for a user is no longer added again on every scan (an endless loop in rc.7).
+- Installing an add-on no longer makes its game be added a second time, nor asks for another restart.
+- Far fewer console popups: one when Lodestar is ready and one with the outcome when games are added. The rest is in the panel and the log.
+- License-only add-ons (season passes, unlocks) that the console had installed are no longer reported as failed: Lodestar now checks the license the system writes, not a copy that never appears. The refused list is now `dlc-refused.txt`, so the ones rc.7 gave up on are tried again. Installed does not promise that a game unlocks anything with that license.
+
+**Español**
+
+- Los DLC que instala el sistema, y «Enviar e instalar», funcionan en consolas que niegan el servicio de usuarios al proceso del payload: **abre la app Lodestar en la consola** y ella le dice a Lodestar quién ha iniciado sesión. Necesita la app del panel de esta compilación (02.03).
+- Un juego con un DLC esperando usuario ya no se vuelve a añadir en cada escaneo (bucle sin fin en rc.7).
+- Instalar un DLC ya no hace que su juego se añada otra vez ni que se pida un segundo reinicio.
+- Muchas menos notificaciones en la consola: una al estar listo y otra con el resultado al añadir juegos. El resto está en el panel y en el registro.
+- Los DLC de solo licencia (pases de temporada, desbloqueos) que la consola ya había instalado dejan de darse por fallidos: Lodestar comprueba ahora la licencia que escribe el sistema, no una copia que nunca aparece. La lista de DLC rechazados pasa a ser `dlc-refused.txt`, así que los que rc.7 dio por perdidos se prueban otra vez. Que queden instalados no garantiza que el juego desbloquee algo con esa licencia.
+
 ## 3.1.0-rc.7
 
 **Release candidate.** Restore retries remain available in the game details when a patch or an add-on could not be moved back, even after the base package has returned. Restore progress identifies the storage drive.

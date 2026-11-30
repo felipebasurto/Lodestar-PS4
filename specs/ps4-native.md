@@ -65,14 +65,30 @@ about 150 GB of Call of Duty add-on copies with under 60 GB free.
 
 ### P4N-25: data add-ons are served from the drive by default; pure license-only (`0x1c`) add-ons install via BGFT
 The default add-on mode is `external`: data add-ons (`0x1b`, multi-GB content packs) are mounted from
-their drive and nothing of them is copied to internal storage. However, license-only add-ons (`0x1c`,
-no PFS image, typically 0.7–3 MiB) are discovered by PS4 games through `/system_data/priv/mms/addcont.db`,
-which only BGFT populates. Therefore, when all add-ons for an add-on title ID are license-only (`0x1c`)
-and within `DLC_INSTALL_MAX`, Lodestar installs them via BGFT even in `external` mode (a few megabytes
-total, zero multi-GB copies) so games actually detect and unlock them. Titles whose add-on title ID
-includes `0x1b` data packs keep their external mount in `external` mode.
-Check: read for BGFT integration (`test/sdkcheck.sh`); hardware-verified on PS4 14.00 with BO1/BO2 `0x1c` DLCs.
-Source: user report, 2026-11-26; BO2 `0x1c` `addcont.db` hardware diagnosis, 2026-11-29.
+their drive and nothing of them is copied to internal storage. License-only add-ons (`0x1c`, no PFS
+image, typically 0.7-3 MiB) are installed by the system's installer: when all add-ons for an add-on
+title ID are license-only and within `DLC_INSTALL_MAX`, Lodestar installs them via BGFT even in
+`external` mode. Titles whose add-on title ID includes `0x1b` data packs keep their external mount.
+Check: read for BGFT integration (`test/sdkcheck.sh`). Whether a game sees what was installed is
+confirmed only on a console.
+Source: user report, 2026-11-26.
+
+### P4N-34: a license-only add-on is installed when the system wrote its license
+The system's install of a `0x1c` add-on leaves no copy under `/user/addcont` and no `addcont.db`
+row: it writes the license, the `rif`/`idx` pair in `/user/license`. After asking for the install,
+Lodestar takes it as done when the `idx` of that content ID prefix lists the add-on's label and was
+written again since the request. It then records the add-on (content ID, size, digest) in
+`/data/lodestar/dlc-license.txt`; later scans count it installed while that record matches and the
+`idx` still lists it. A slot alone is not proof: Lodestar writes slots itself for mounted add-ons.
+A data add-on (`0x1b`) is installed only by its copy under `/user/addcont`. Refused add-ons are kept
+in `/data/lodestar/dlc-refused.txt`; the list rc.7 wrote (`dlcfail.txt`) is not read, because it
+holds license-only installs that had succeeded.
+Check: test (keep bar 1: external file format; keep bar 5: real hardware regression). Test:
+`test/unit.c` > `test_license`.
+Source: firmware 14.00, 2026-11-30: the console reported three Black Ops add-ons installed and wrote
+their licenses 2 s after each request, while Lodestar waited a minute for a copy and gave them up.
+The system's own Package Installer ends the same way (`AppInstallPkg` = 0, no copy, no row).
+Installed is all this rule claims: whether a game unlocks anything with that license is the game's.
 
 ### P4N-18: internal add-on install space is preflighted as a queue, not per file
 Before an internal add-on install is submitted, PS4Mount must account for every add-on byte
@@ -91,11 +107,14 @@ and summarized once; different lines are never suppressed. `klog_all` diagnosis 
 Check: test (keep bar 3: time/ordering; real upstream regression). Source: upstream v0.8.0 issue #42.
 
 ### P4N-9: notifications are operational, not a progress spam channel
-Console popups are reserved for actions required, final outcomes and newly observed failures. Incremental
-progress and per-item details of a multi-game batch are written to the panel/log without interrupting gameplay.
+Console popups are reserved for actions required, final outcomes and newly observed failures. A normal
+load pops up once ("ready", with the panel address). A batch that adds games pops up once, with its
+outcome and whether a restart is needed. Everything else (scanning, drives, games found, progress,
+per-game and per-add-on results, "N games ready" after a batch or at load, and what the user just
+started from the panel) goes to the panel and the log only.
 A persistent mount failure produces one popup per title per daemon run until that title mounts successfully;
 it does not repeat on every scan. Batch completion/restart summaries remain popups.
-Check: read. Source: user request 2026-11-25.
+Check: read. Source: user request 2026-11-25; "far too many popups", 2026-11-30.
 
 ### P4N-10: transfers are atomic, resumable and observable
 Every pkg transfer writes a temporary file, validates header/category/size as soon as possible, completes
@@ -300,7 +319,8 @@ panel notices telling the user to open Lodestar manually or use the web panel. T
 (`panel-app/main.c`) applies the same user-ID check to `sceUserServiceGetInitialUser`, rejecting non-zero
 return codes or `user <= 0xFF` before opening the pad or IME dialog, and `install_pkg` (`src/install.c`)
 rejects `user <= 0xFF` as defense in depth. A failed foreground-user verification, including after EPERM,
-skips auto-launch and defers both BGFT installation paths until a foreground user is verified.
+skips auto-launch. Both BGFT installation paths then wait for the user the panel app announces
+(REG-6).
 The user predicate is REG-6. Check: test (system boundary, database-corruption regression on firmware 14.00).
 Test: `test/fw_sim.c` (`boot_launch_user`, `boot_panel_app_plan`, built with `-DSTRICT_FIRST_RUN_SAFETY`),
 `test/panel_lane_test.c` (invalid initial user id 0); compile boundary `test/sdkcheck.sh`.

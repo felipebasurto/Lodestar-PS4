@@ -19,6 +19,8 @@ void app_rescan(void);
 void app_rescan_hard(void);
 void app_stop(void);
 void app_panel_close(void);
+/* The panel app, on this console, said which user is signed in (REG-6). Any thread. */
+void app_user_announced(uint32_t user);
 /* Closes the open game and moves the pkgs of the games in tids (comma separated title ids)
  * or of all games (NULL) back to where they came from. */
 int app_restore(const char *tids, char *msg, size_t cap);
