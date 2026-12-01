@@ -34,7 +34,7 @@ Lodestar (PS4Mount PS4 before 2.0.0) began as a PS4-only port of [PS4Mount](http
 
 **Known limits**
 
-- This version has only been run on a PS4 with firmware 14.00. The last delete-protection change (stopping a mount while console events are still unread) is covered by automated tests, not yet by a console run.
+- Tried on a PS4 with firmware 14.00 only, with builds made just before this one. The last delete-protection change (stopping a mount while console events are still unread) is covered by automated tests, not yet by a console run.
 - A "Game mounts paused" notification can show when Lodestar loads. It clears by itself when you move to another screen.
 - In our tests with Call of Duty: Black Ops and Black Ops II, license-only add-ons installed but unlocked nothing in the game.
 - Report problems with `/data/lodestar/log.txt` in the [issues](https://github.com/felipebasurto/Lodestar-PS4/issues).
@@ -71,7 +71,7 @@ Lodestar (PS4Mount PS4 before 2.0.0) began as a PS4-only port of [PS4Mount](http
 
 **Límites conocidos**
 
-- Esta versión solo se ha ejecutado en una PS4 con firmware 14.00. El último cambio de la protección de borrado (parar un montaje cuando quedan eventos sin leer) está cubierto por pruebas automáticas, todavía no por una prueba en consola.
+- Probada solo en una PS4 con firmware 14.00, con compilaciones inmediatamente anteriores a esta. El último cambio de la protección de borrado (parar un montaje cuando quedan eventos sin leer) está cubierto por pruebas automáticas, todavía no por una prueba en consola.
 - Al cargar Lodestar puede salir «Montaje de juegos en pausa». Se quita solo al cambiar de pantalla.
 - En nuestras pruebas con Call of Duty: Black Ops y Black Ops II, los DLC de solo licencia se instalaron pero no desbloquearon nada en el juego.
 - Cuenta los problemas en las [incidencias](https://github.com/felipebasurto/Lodestar-PS4/issues), con `/data/lodestar/log.txt`.
