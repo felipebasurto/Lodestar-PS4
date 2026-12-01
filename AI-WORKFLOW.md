@@ -20,7 +20,7 @@ A chat in a web browser cannot reach your console: the assistant must be an agen
 4. **Run the checks before every commit:** `bash test/run.sh`, `bash test/policy.sh`, `bash test/sdkcheck.sh` (compiles `src/main.c` and the rest against the real SDK headers, which `test/run.sh` cannot) and `cd test/web && npm test`. `SANITIZE=1 bash test/run.sh` and `bash test/fuzz/run.sh 30 pkg http` for changes to pkg reading, uploads or the panel server.
 5. **The payload runs inside a borrowed system process.** Never call `exit()` (it ends that process). Its libc heap is about 3 MB in all: anything large (pkg entries, artwork, request bodies, lists of add-ons) comes from `mem_alloc` (mmap), never `malloc`.
 6. **Only your own console, your own network and pkgs of games you own.** Never scan or connect to other people's devices. Never ask for, share or link pkgs.
-7. **The panel has no password.** Anyone on the network can use it while Lodestar runs. Stop it when you are done.
+7. **The panel is a local-network control surface.** By default anyone on the network can use it while Lodestar runs. Its optional per-run PIN is only a casual barrier over plaintext HTTP, not strong authentication. Stop it when you are done.
 8. **Cloud storage is out of scope.** Lodestar has no Google Drive or NAS integration and no cloud credentials. Never add token, OAuth, SMB or NFS client code back without changing the product spec first.
 
 ## 3. Connecting
@@ -39,14 +39,15 @@ Lodestar shows a notification with the panel's address (port 8780). The API, wit
 | `POST /api/mount?title_id=CUSAxxxxx` | Add to library |
 | `POST /api/unmount?title_id=CUSAxxxxx` | Remove from library (the pkgs stay) |
 | `POST /api/restore?title_id=CUSAxxxxx` | Move its pkgs back to where they came from |
-| `POST /api/config` | Change settings (form fields: `batch`, `batch_size`, `dlc`, `internal`, `lang`, `restore_batch`, `paths`) |
+| `POST /api/config` | Change settings (form fields: `batch`, `batch_size`, `dlc`, `internal`, `lang`, `restore_batch`, `paths`, `pin`) |
+| `POST /api/pin` | Validate form field `pin=<six digits>` when optional panel PIN protection is on; a correct one sets the per-run `lodestar_session` cookie. Machine clients may instead send `X-Lodestar-PIN` on every write |
 | `POST /api/check?size=N` | Check the first bytes (up to 16 MB) of a pkg of N bytes: what it is and whether this console can use it |
 | `POST /api/upload?dest=<id>&name=<file>` | Send a whole pkg (the body) to `dest` (`usb0`… or `internal`) |
 | `POST /api/stop` | Stop Lodestar |
 | `GET /api/dests` | The drives a pkg can go to, with their free space |
 | `GET /api/links` | Downloads from links: `jobs` (name, files, state queued/running/failed, error), `job` (phase probing/receiving/extracting/retrying, `done`/`total`, `speed`, `file`, `pkg`), `result` |
 | `POST /api/links/add?dest=` | Body: the links, one a line (`link | name` names one); the volumes of a RAR become one download. An archive's password in the header `X-Lodestar-Password` (percent-encoded) |
-| Port 8781 (or the next free one: `relay_port` in `GET /api/links`): `POST /claim`, `/put?job=&vol=&block=`, `/drop?...` | A helper (the browser extension, `extension/relay.js`) takes a block to fetch, delivers it whole, or gives it back; header `X-Lodestar: 1` (`X-PS4Mount: 1` remains a legacy alias) |
+| Port 8781 (or the next free one: `relay_port` in `GET /api/links`): `POST /claim`, `/put?job=&vol=&block=`, `/drop?...` | A helper (the browser extension, `extension/relay.js`) takes a block to fetch, delivers it whole, or gives it back; header `X-Lodestar: 1` (`X-PS4Mount: 1` remains a legacy alias), plus `X-Lodestar-PIN` when the optional PIN is enabled |
 | `POST /api/links/cancel?id=`, `retry?id=` | Stop or drop a download (its files deleted), try a failed one again (with `X-Lodestar-Password`: with that password; `jobs[].locked` says it failed for want of one) |
 
 Files on the console (FTP): `/data/lodestar/log.txt`, `config.txt`, `<TID>.src` (where each game comes from), `<TID>.removed`, `<TID>.restart`; an empty `/data/lodestar/stop` stops Lodestar; `links_queue.txt`, `passwords.txt` (archive passwords that worked, tried on the next ones) and `<scan folder>/.ps4mount-links/<n>/` (downloads from links: `vNNN.dl` parts, `out/` the pkgs extracted so far); an empty `/data/lodestar/klog_all` copies the whole kernel log into Lodestar's log, which is how the system's side of every problem in this project was found. The kernel log server (port 3232) takes one reader: Lodestar is that reader while it runs.

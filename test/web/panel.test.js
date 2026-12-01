@@ -15,7 +15,7 @@ const GAMES = [
   { title_id: 'CUSA00069', name: 'Rayman Legends', version: '', has_patch: false, size: 0, state: 'offline', mount: '', source: '/mnt/usb1/ps4/CUSA00069', dlc: 0, update_issue: '', content_id: '', game_version: '', system_ver: '', storage: 'usb1' }];
 const CFG = { batch: true, batch_size: 5, dlc: true, dlc_mode: 'external', dlc_big: false, internal: true,
   autorun: false, autorun_ok: true, autorun_path: '/data/payloads/lodestar-ps4.bin',
-  restore_batch: 5, max_restore_batch: 10, paths: ['/'], organize: false };
+  restore_batch: 5, max_restore_batch: 10, paths: ['/'], organize: false, pin: false };
 let REPLY_LANG; // the language the console reports (undefined: none, English)
 let GAMES_VERSION = 'Lodestar test';
 let LINKS = { configured: false }; // GET /api/links
@@ -592,6 +592,22 @@ function tKeys(file) {
     CFG.autorun = false;
     CFG.autorun_ok = true;
   }
+
+  // --- PANEL-16: an enabled PIN is asked once in the browser and validated through /api/pin
+  CFG.pin = true;
+  p = page('index.html', { dialog: true }); ({ w, d, reqs } = p);
+  w.__prompt = '123456';
+  await tick(); await tick();
+  ok(reqs.some(r => r.url === '/api/pin' && r.method === 'POST' && r.body === 'pin=123456'),
+    'modern panel asks the PIN once and validates it through /api/pin');
+  const pinReq = reqs.find(r => r.url === '/api/pin');
+  ok(pinReq && pinReq.headers['X-Lodestar'] === '1', 'the modern PIN bootstrap keeps the panel header');
+  p = page('legacy.html', {}); ({ w, d, reqs } = p);
+  w.__prompt = '123456';
+  await tick(); await tick();
+  ok(reqs.some(r => r.url === '/api/pin' && r.method === 'POST' && r.body === 'pin=123456'),
+    'legacy panel asks the PIN once and validates it through /api/pin');
+  CFG.pin = false;
 
   // --- in Spanish: the console says "es"
   REPLY_LANG = 'es';

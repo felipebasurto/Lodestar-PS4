@@ -53,7 +53,7 @@ for t in $TARGETS; do
         sfo) src="src/pkg.c src/mem.c src/crypto.c" ;;
         pkg) src="src/pkg.c src/mem.c src/lang.c src/check.c src/crypto.c" ;;
         origin) src="src/origin.c" ;;
-        http) src="src/web.c src/lang.c src/build.c src/mem.c src/crypto.c test/stubs.c" ;;
+        http) src="src/web.c src/pinauth.c src/lang.c src/build.c src/mem.c src/crypto.c test/stubs.c" ;;
         # BearSSL calls through its vtables with generic types, which -fsanitize=function flags
         rar5) src="-DRAR5DEC_FUZZ -fno-sanitize=function -Ithird_party/bearssl/inc -Ithird_party/bearssl/src src/rar5dec.c src/mem.c $(echo third_party/bearssl/src/{hash/*.c,mac/hmac.c,symcipher/aes_*.c,codec/*.c,settings.c})" ;;
         *) echo "unknown fuzz target: $t" >&2; exit 2 ;;

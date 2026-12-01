@@ -6,6 +6,8 @@
   "destLabel": {"message": "Save to"},
   "onLabel": {"message": "Send PKG, ZIP and RAR transfers to the console"},
   "relayLabel": {"message": "Experimental: fetch the console's downloads through this browser too"},
+  "pinLabel": {"message": "Panel PIN (optional)"},
+  "pinHint": {"message": "Only needed when the console asks for a PIN. It is sent with writes and relay blocks."},
   "relayHint": {"message": "The browser fetches part of each download and hands it to the console. It helps only with sites that do not slow each connection down, and while the browser stays open; closed, the console goes on by itself."},
   "basketTitle": {"message": "Parts of a RAR"},
   "basketHint": {"message": "Download every part, then press Send: they go together, as one download."},

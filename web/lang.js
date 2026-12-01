@@ -130,6 +130,11 @@ var LANGS = {
     "{0} free of {1} on the console's drive": '{0} libres de {1} en el disco de la consola',
     'Could not read the storage': 'No se pudo leer el almacenamiento',
     'Start with the console (GoldHEN AutoRun)': 'Arrancar con la consola (AutoRun de GoldHEN)',
+    'Ask for a PIN before changes': 'Pedir un PIN antes de hacer cambios',
+    'The PIN shows on the console when Lodestar starts. It is asked once in each browser.':
+      'El PIN se muestra en la consola cuando arranca Lodestar. Se pide una vez en cada navegador.',
+    'Enter the panel PIN shown on the console:': 'Escribe el PIN del panel que se muestra en la consola:',
+    'Wrong PIN. Try again or cancel.': 'PIN incorrecto. Inténtalo de nuevo o cancela.',
     'Payload found: {0}. Enable Settings > GoldHEN > PayLoader > Enable AutoRun. Hold L1 at boot to skip AutoRun.':
       'Payload encontrado: {0}. Activa Ajustes > GoldHEN > PayLoader > Enable AutoRun. Mantén L1 al arrancar para saltar AutoRun.',
     'Payload file not found. Copy lodestar-ps4.bin to /data/payloads/ or /data/GoldHEN/payloads/ to enable AutoRun.':

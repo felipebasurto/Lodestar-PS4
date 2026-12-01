@@ -161,7 +161,7 @@ Load the payload and press **Cross**. The app also retries by itself every few s
 
 ![The web panel](panel-main.png)
 
-Open `http://<PS4 IP>:8780` from a device on your network. **It has no password:** use it only on a network you trust.
+Open `http://<PS4 IP>:8780` from a device on your network. By default it asks for no PIN. If you turn on **Ask for a PIN before changes** in Settings, the console shows a six-digit PIN in a notification when Lodestar starts and the browser asks for it once. The PIN is not stored in the log or settings; it changes when Lodestar is loaded again. Even with the PIN it is local plaintext HTTP: use it only on a network you trust.
 
 - **Top:** Scan for games, Send packages, Import from URL, notifications and **More** (Settings, Remove several, Log and Stop).
 - **Above the list:** the search field, the filters by state and platform, and each drive's free space.

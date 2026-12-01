@@ -26,6 +26,7 @@
 #include "lang.h"
 #include "mem.h"
 #include "pkg.h"
+#include "pinauth.h"
 
 #define LOG_PATH "/data/lodestar/log.txt"
 #define LOG_TAIL_BYTES 16384
@@ -91,14 +92,18 @@ static void send_all(int fd, const void *p, size_t n) {
     }
 }
 
-static void reply(int fd, const char *status, const char *type, const void *body, size_t len) {
-    char head[256];
+static void reply_extra(int fd, const char *status, const char *type, const char *extra, const void *body, size_t len) {
+    char head[768];
     int n = snprintf(head, sizeof(head),
                      "HTTP/1.1 %s\r\nContent-Type: %s\r\nContent-Length: %zu\r\nCache-Control: no-store\r\n"
-                     "Connection: close\r\n\r\n",
-                     status, type, len);
+                     "%sConnection: close\r\n\r\n",
+                     status, type, len, extra ? extra : "");
     send_all(fd, head, (size_t)n);
     send_all(fd, body, len);
+}
+
+static void reply(int fd, const char *status, const char *type, const void *body, size_t len) {
+    reply_extra(fd, status, type, NULL, body, len);
 }
 
 static void json_msg(int fd, int ok, const char *msg) {
@@ -198,6 +203,63 @@ static int may_write(int fd, const char *req) {
     return web_net_ok(a);
 }
 
+/* A header value in the header block only. Repeating it is ambiguous and fails closed. */
+static int header_value(const char *req, const char *name, char *out, size_t cap) {
+    size_t nl = strlen(name);
+    int seen = 0;
+    out[0] = 0;
+    for (const char *h = req; (h = strchr(h, '\n'));) {
+        h++;
+        if (*h == '\r' || *h == '\n')
+            break;
+        if (strncasecmp(h, name, nl))
+            continue;
+        if (seen++)
+            return -1;
+        const char *v = h + nl;
+        while (*v == ' ' || *v == '\t')
+            v++;
+        size_t len = strcspn(v, "\r\n");
+        while (len && (v[len - 1] == ' ' || v[len - 1] == '\t'))
+            len--;
+        if (len >= cap)
+            return -1;
+        memcpy(out, v, len);
+        out[len] = 0;
+    }
+    return seen ? 0 : -1;
+}
+
+/* AF_INET loopback alone is the native panel app's exemption. The host tests' AF_UNIX
+ * sockets are not exempt: they stand in for remote local-network clients here. */
+static int inet_loopback_peer(int fd) {
+    struct sockaddr_storage ss;
+    socklen_t sl = sizeof(ss);
+    if (getpeername(fd, (struct sockaddr *)&ss, &sl) || ss.ss_family != AF_INET)
+        return 0;
+    return ntohl(((struct sockaddr_in *)&ss)->sin_addr.s_addr) >> 24 == 127;
+}
+
+static int pin_request_ok(const char *req) {
+    char pin[32], cookie[2048];
+    if (!header_value(req, "X-Lodestar-PIN:", pin, sizeof(pin)) && panel_pin_check(pin))
+        return 1;
+    if (!header_value(req, "Cookie:", cookie, sizeof(cookie)) && panel_pin_cookie_ok(cookie))
+        return 1;
+    return 0;
+}
+
+static void pin_refused(int fd) {
+    static const char body[] = "{\"ok\":false,\"error\":\"pin_required\"}";
+    reply_extra(fd, "401 Unauthorized", "application/json; charset=utf-8", "WWW-Authenticate: Lodestar-PIN\r\n",
+                body, sizeof(body) - 1);
+}
+
+/* POST /api/pin is the bootstrap route; every other POST needs a credential while enabled. */
+static int pin_auth_needed(int fd, const char *path) {
+    return panel_pin_required() && strcmp(path, "/api/pin") && !inet_loopback_peer(fd);
+}
+
 /* The panel app calls from this console: 127.0.0.0/8, or the host tests' local socket. */
 static int loopback_peer(int fd) {
     struct sockaddr_storage ss;
@@ -258,6 +320,7 @@ int web_route_worker_safe(const char *path, int post) {
             !strcmp(path, "/api/links") || !strcmp(path, "/api/uploads") || !strcmp(path, "/api/dests") ||
             !strcmp(path, "/api/storage") ||
             (!post && (!strcmp(path, "/api/config") || !strcmp(path, "/api/games"))) ||
+            (post && !strcmp(path, "/api/pin")) ||
             (post && !strncmp(path, "/api/check", 10) && (path[10] == 0 || path[10] == '?')))
             return 1;
         if (post && !strncmp(path, "/api/links/", 11))
@@ -328,6 +391,7 @@ static const agent_endpoint_t k_agent_endpoints[] = {
     {"GET", "/api/games", "full library, activity and notices", 0},
     {"GET", "/api/config", "current settings", 0},
     {"POST", "/api/config", "save settings", 1},
+    {"POST", "/api/pin", "validate the optional panel PIN and start a browser session", 0},
     {"GET", "/api/log", "tail of the Lodestar log with metadata", 0},
     {"GET", "/api/uploads", "state of the pkg upload", 0},
     {"POST", "/api/check", "validate the first bytes of a pkg using a temporary file", 0},
@@ -354,10 +418,14 @@ static void send_agent_manifest(int fd) {
     buf_printf(&b, "{\"product\":\"%s\",\"version\":\"%s\",\"api_version\":%d,", LODESTAR_PRODUCT, LODESTAR_VERSION,
                LODESTAR_API_VERSION);
     buf_printf(&b, "\"panel\":{\"scheme\":\"http\",\"port\":%d},", WEB_PORT);
+    int pin_on = panel_pin_required();
     buf_printf(&b, "\"write_auth\":{\"type\":\"local_network_header\",\"header\":\"X-Lodestar\",\"value\":\"1\","
                    "\"validation\":\"header presence\",\"legacy_aliases\":[\"X-PS4Mount\"],\"token\":false,"
                    "\"methods\":[\"POST\"],\"applies_to\":\"all POST requests\","
-                   "\"peer\":\"private, loopback, link-local or carrier-grade NAT IPv4\"},");
+                   "\"peer\":\"private, loopback, link-local or carrier-grade NAT IPv4\","
+                   "\"pin\":{\"optional\":true,\"enabled\":%s,\"header\":\"X-Lodestar-PIN\",\"cookie\":\"lodestar_session\","
+                   "\"digits\":%d,\"session\":\"random per payload run\",\"bootstrap\":\"POST /api/pin\"}},",
+               pin_on ? "true" : "false", PANEL_PIN_DIGITS);
     buf_put(&b, "\"endpoints\":[", 13);
     for (size_t i = 0; i < sizeof(k_agent_endpoints) / sizeof(k_agent_endpoints[0]); i++) {
         const agent_endpoint_t *e = &k_agent_endpoints[i];
@@ -368,11 +436,11 @@ static void send_agent_manifest(int fd) {
     buf_printf(&b, "\"safety_rails\":{\"system_databases_read_only\":true,"
                    "\"system_delete_never_reaches_pkg\":true,"
                    "\"owner_mutations\":\"library, mount, restore and configuration changes execute in the main-loop owner\","
-                   "\"unauthenticated_panel\":true,\"write_peer_restricted\":true,"
-                   "\"panel_exposure\":\"no password or token; use only on a trusted LAN and stop the payload when done\","
+                   "\"unauthenticated_panel\":%s,\"write_peer_restricted\":true,"
+                   "\"panel_exposure\":\"optional per-run PIN over plaintext HTTP; use only on a trusted LAN and stop the payload when done\","
                    "\"check_body_max_bytes\":%u,"
                    "\"agent_polling\":\"prefer /api/status; enumerate /api/games only when the library is needed\"}}",
-               CHECK_MAX);
+               pin_on ? "false" : "true", CHECK_MAX);
     reply(fd, "200 OK", "application/json; charset=utf-8", b.data, b.len);
     buf_free(&b);
 }
@@ -987,8 +1055,12 @@ static int web_read_request(int fd, web_req_t *r) {
         reply(fd, "403 Forbidden", "text/plain", "forbidden\n", 10);
         return 1;
     }
+    if (post && pin_auth_needed(fd, path) && !pin_request_ok(req)) {
+        pin_refused(fd);
+        return 1;
+    }
 
-    int form = post && (!strcmp(path, "/api/config") || !strncmp(path, "/api/restore", 12));
+    int form = post && (!strcmp(path, "/api/config") || !strcmp(path, "/api/pin") || !strncmp(path, "/api/restore", 12));
     if (form) {
         if (length >= (size_t)(req + sizeof(r->raw) - body))
             return -1;
@@ -1162,6 +1234,26 @@ static void web_dispatch(int fd, web_req_t *r, int slot) {
     } else if (post && !strcmp(path, "/api/restored/forget")) {
         int rc = app_restored_forget(msg, sizeof(msg));
         json_msg(fd, !rc, msg);
+    } else if (post && !strcmp(path, "/api/pin")) {
+        if (!panel_pin_required()) {
+            static const char off_body[] = "{\"ok\":true,\"pin_required\":false}";
+            reply(fd, "200 OK", "application/json; charset=utf-8", off_body, sizeof(off_body) - 1);
+        } else {
+            char pin[32];
+            if (form_field(body, "pin", pin, sizeof(pin)) || !panel_pin_check(pin)) {
+                pin_refused(fd);
+            } else {
+                char session[PANEL_SESSION_HEX + 1], extra[160];
+                if (panel_pin_session(session, sizeof(session))) {
+                    pin_refused(fd);
+                } else {
+                    snprintf(extra, sizeof(extra),
+                             "Set-Cookie: lodestar_session=%s; Path=/; HttpOnly; SameSite=Strict\r\n", session);
+                    static const char ok_body[] = "{\"ok\":true,\"pin_required\":true}";
+                    reply_extra(fd, "200 OK", "application/json; charset=utf-8", extra, ok_body, sizeof(ok_body) - 1);
+                }
+            }
+        }
     } else if (!strcmp(path, "/api/config") && !post) {
         buf_t b = {0};
         app_config_json(&b);

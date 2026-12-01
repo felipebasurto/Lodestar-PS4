@@ -116,12 +116,12 @@ La compilación y las pruebas de host están verificadas. La [validación en una
 
 ### El panel web
 
-Para el móvil y el PC: `http://<IP de la PS4>:8780`. No tiene contraseña.
+Para el móvil y el PC: `http://<IP de la PS4>:8780`. Por defecto no pide PIN; en **Ajustes** puedes activar **Pedir un PIN antes de hacer cambios**. El PIN es de un arranque, aparece solo en la notificación de la consola y se escribe una vez en cada navegador. Los scripts y la extensión pueden enviarlo en `X-Lodestar-PIN`.
 
 - **Arriba**: **Buscar juegos** (vuelve a mirar las unidades), **Enviar paquetes**, **Importar desde URL**, la campana de notificaciones y **Más** (Ajustes, Quitar varios, Log y Detener).
 - **Encima de la biblioteca**: el buscador, los filtros por estado (Listo para jugar, Reinicia para jugar, Unidad no conectada…) y por plataforma, y el espacio libre de cada unidad.
 - **La biblioteca**: un juego por fila, ordenados por título; la fila elegida crece. Al pulsar un juego se abre su ficha: versión, DLC, firmware que necesita, dónde están sus pkgs y las acciones (quitar o añadir a la biblioteca, restaurar sus archivos originales).
-- **Ajustes**: biblioteca (carpetas, organizar, memoria interna, grupos), DLC, consola (idioma, AutoRun, log del sistema), lo que Lodestar ocupa en la consola y restaurar archivos originales.
+- **Ajustes**: biblioteca (carpetas, organizar, memoria interna, grupos), DLC, consola (idioma, PIN opcional, AutoRun, log del sistema), lo que Lodestar ocupa en la consola y restaurar archivos originales.
 
 En la pantalla de inicio, cada juego aparece como cualquier otro. Lodestar manda pocas notificaciones: al cargarse, con el resultado al añadir juegos y cuando algo falla o necesita que hagas algo. El resto está en el panel y en el registro.
 
@@ -131,7 +131,7 @@ La consola solo prepara algunos juegos nuevos al arrancar. Cuando Lodestar regis
 
 ### API para agentes y scripts
 
-El panel es también una API HTTP en el puerto **8780**. `GET /api/agent` devuelve el manifiesto completo de rutas, cabeceras y límites de seguridad en JSON; `GET /api/status` devuelve un estado ligero sin enumerar la biblioteca. Las peticiones que escriben necesitan la cabecera `X-Lodestar: 1` (`X-PS4Mount: 1` se acepta como alias legacy) y solo se aceptan desde la red local. La tabla completa está en [AI-WORKFLOW.md](AI-WORKFLOW.md).
+El panel es también una API HTTP en el puerto **8780**. `GET /api/agent` devuelve el manifiesto completo de rutas, cabeceras y límites de seguridad en JSON; `GET /api/status` devuelve un estado ligero sin enumerar la biblioteca. Las peticiones que escriben necesitan la cabecera `X-Lodestar: 1` (`X-PS4Mount: 1` se acepta como alias legacy) y solo se aceptan desde la red local. Si el PIN opcional está activado, también necesitan `X-Lodestar-PIN` o la cookie de sesión que crea `POST /api/pin`. La tabla completa está en [AI-WORKFLOW.md](AI-WORKFLOW.md).
 
 ### Enviar paquetes desde el PC
 
@@ -199,7 +199,7 @@ Lodestar no puede cambiar dónde están los archivos en el disco. Qué puedes ha
 
 ### El panel no abre
 
-Comprueba que la notificación de arranque apareció y que estás usando la IP de la consola con el puerto `8780`. El panel no tiene contraseña: úsalo solo en una red local de confianza.
+Comprueba que la notificación de arranque apareció y que estás usando la IP de la consola con el puerto `8780`. Aunque actives el PIN opcional, sigue siendo HTTP sin cifrar en la red local: úsalo solo en una red local de confianza.
 
 ### Un juego no aparece
 
@@ -341,12 +341,12 @@ The package builds and the host checks pass. [PS4 hardware validation](https://g
 
 ### The web panel
 
-For phones and PCs: `http://<PS4 IP>:8780`. It has no password.
+For phones and PCs: `http://<PS4 IP>:8780`. By default it asks for no PIN; in **Settings** you can turn on **Ask for a PIN before changes**. The PIN lasts for one payload run, appears only in the console notification, and is typed once in each browser. Scripts and the extension can send it as `X-Lodestar-PIN`.
 
 - **Top**: **Scan for games** (looks at the drives again), **Send packages**, **Import from URL**, the notifications bell and **More** (Settings, Remove several, Log and Stop).
 - **Above the library**: the search field, the filters by state (Ready to play, Restart to play, Drive not connected…) and by platform, and each drive's free space.
 - **The library**: one game per row, in title order; the chosen row grows. Choosing a game opens its details: version, add-ons, required firmware, where its pkgs are, and its actions (remove from or add to the library, restore its original files).
-- **Settings**: library (folders, organize, internal storage, groups), add-ons, console (language, AutoRun, system log), what Lodestar keeps on the console, and restoring original files.
+- **Settings**: library (folders, organize, internal storage, groups), add-ons, console (language, optional PIN, AutoRun, system log), what Lodestar keeps on the console, and restoring original files.
 
 On the home screen each game looks like any other. Lodestar sends few notifications: when it loads, with the outcome when games are added, and when something fails or needs you. The rest is in the panel and the log.
 
@@ -356,7 +356,7 @@ The console prepares some new games only during boot. When Lodestar registers a 
 
 ### Agent and script API
 
-The panel is also an HTTP API on port **8780**. `GET /api/agent` returns the complete route, header and safety manifest as JSON; `GET /api/status` returns a lightweight state without listing the library. Write requests need the `X-Lodestar: 1` header (`X-PS4Mount: 1` is accepted as a legacy alias) and are accepted only from the local network. The full route table is in [AI-WORKFLOW.md](AI-WORKFLOW.md).
+The panel is also an HTTP API on port **8780**. `GET /api/agent` returns the complete route, header and safety manifest as JSON; `GET /api/status` returns a lightweight state without listing the library. Write requests need the `X-Lodestar: 1` header (`X-PS4Mount: 1` is accepted as a legacy alias) and are accepted only from the local network. When the optional PIN is on, they also need `X-Lodestar-PIN` or the session cookie created by `POST /api/pin`. The full route table is in [AI-WORKFLOW.md](AI-WORKFLOW.md).
 
 ### Sending packages from a PC
 
@@ -420,7 +420,7 @@ Lodestar cannot change where files sit on the disk. What you can do:
 
 ### The panel does not open
 
-Check that the startup notification appeared and that you are using the console IP with port `8780`. The panel has no password: use it only on a trusted local network.
+Check that the startup notification appeared and that you are using the console IP with port `8780`. Even with the optional PIN, it remains plaintext HTTP on the local network: use it only on a trusted local network.
 
 ### A game does not appear
 

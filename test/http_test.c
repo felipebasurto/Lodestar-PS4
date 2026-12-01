@@ -12,6 +12,7 @@
 #include <unistd.h>
 
 #include "stubs.h"
+#include "pinauth.h"
 #include "web.h"
 
 static int g_failed, g_checks;
@@ -188,6 +189,7 @@ int main(void) {
           strstr(r, "\"api_version\":1"));
     CHECK(strstr(r, "\"panel\":{\"scheme\":\"http\",\"port\":8780}") != NULL);
     CHECK(strstr(r, "\"header\":\"X-Lodestar\"") && strstr(r, "\"legacy_aliases\":[\"X-PS4Mount\"]"));
+    CHECK(strstr(r, "\"pin\":{\"optional\":true,\"enabled\":false") != NULL);
     CHECK(strstr(r, "\"safety_rails\"") && strstr(r, "\"system_databases_read_only\":true") &&
           strstr(r, "\"system_delete_never_reaches_pkg\":true"));
     CHECK(!strstr(r, "/api/drive") && !strstr(r, "/api/nas")); /* removed: USB drives only */
@@ -328,6 +330,55 @@ int main(void) {
         CHECK(status(r, "400") && strstr(r, "\"ok\":false") && strstr(r, g_stub_forget_error));
     }
     g_stub_forget_error = NULL;
+
+    printf("optional PIN boundary\n");
+    panel_pin_configure(1, "123456");
+    before = g_stub_calls;
+    r = postw("/api/config", "batch=1");
+    CHECK(status(r, "401") && strstr(r, "WWW-Authenticate: Lodestar-PIN") &&
+          strstr(r, "\"error\":\"pin_required\"") && g_stub_calls == before);
+    r = postw("/api/upload?dest=usb0&name=x.pkg", "0123456789");
+    CHECK(status(r, "401") && g_stub_calls == before); /* refused before upload ownership changes */
+    r = postw("/api/stop", "");
+    CHECK(status(r, "401") && g_stub_calls == before);
+    r = postw("/api/pin", "pin=000000");
+    CHECK(status(r, "401") && strstr(r, "\"error\":\"pin_required\""));
+    r = post("/api/pin", "pin=123456");
+    CHECK(status(r, "403")); /* the bootstrap still needs the panel header */
+    r = postw("/api/pin", "pin=123456");
+    CHECK(status(r, "200") && strstr(r, "\"pin_required\":true") && strstr(r, "Set-Cookie: lodestar_session=") &&
+          strstr(r, "HttpOnly") && strstr(r, "SameSite=Strict"));
+    const char *cv = strstr(r, "Set-Cookie: lodestar_session=");
+    CHECK(cv != NULL);
+    char cookie[128] = "";
+    if (cv) {
+        cv += strlen("Set-Cookie: ");
+        size_t cl = strcspn(cv, ";\r\n");
+        if (cl >= sizeof(cookie)) cl = sizeof(cookie) - 1;
+        memcpy(cookie, cv, cl);
+        cookie[cl] = 0;
+    }
+    CHECK(strlen(cookie) > strlen("lodestar_session=") + 20);
+    char pinreq[1024];
+    snprintf(pinreq, sizeof(pinreq), "POST /api/config HTTP/1.1\r\nX-Lodestar: 1\r\nX-Lodestar-PIN: 123456\r\nContent-Length: 7\r\n\r\nbatch=1");
+    r = ask(pinreq);
+    CHECK(status(r, "200") && !strcmp(g_stub_call, "config"));
+    snprintf(pinreq, sizeof(pinreq), "POST /api/config HTTP/1.1\r\nX-Lodestar: 1\r\nCookie: %s\r\nContent-Length: 7\r\n\r\nbatch=1", cookie);
+    r = ask(pinreq);
+    CHECK(status(r, "200") && !strcmp(g_stub_call, "config"));
+    before = g_stub_calls;
+    r = postw("/api/config", "x=1\r\nX-Lodestar-PIN: 123456");
+    CHECK(status(r, "401") && g_stub_calls == before); /* body bytes never authenticate */
+    r = ask("GET /api/config HTTP/1.1\r\n\r\n");
+    CHECK(status(r, "200")); /* reads stay public inside the LAN boundary */
+    r = ask("GET /api/agent HTTP/1.1\r\n\r\n");
+    CHECK(strstr(r, "\"pin\":{\"optional\":true,\"enabled\":true") != NULL &&
+          strstr(r, "\"bootstrap\":\"POST /api/pin\"") != NULL);
+    panel_pin_configure(0, NULL);
+    r = postw("/api/config", "batch=1");
+    CHECK(status(r, "200") && !strcmp(g_stub_call, "config"));
+    r = postw("/api/pin", "pin=123456");
+    CHECK(status(r, "200") && strstr(r, "\"pin_required\":false") && !strstr(r, "Set-Cookie:"));
 
     printf("sending pkgs\n");
     /* writing files needs the panel's header (no other site can send it) */

@@ -72,6 +72,7 @@
 #include "mountplan.h"
 #include "origin.h"
 #include "pkg.h"
+#include "pinauth.h"
 #include "retention.h"
 #include "scanfilter.h"
 #include "scanreq.h"
@@ -146,6 +147,7 @@ typedef struct {
                         * another payload (AnyPad needs it to identify its virtual pad) */
     int autorun;       /* the .bin is listed in GoldHEN's payloads.ini: it starts with the console */
     int coexist_ack;   /* user confirmed switching to Lodestar while PS4Mount is installed without AutoRun */
+    int pin;           /* optional per-run PIN is required for panel writes outside loopback */
 } config_t;
 
 #define MAX_RESTORE_BATCH 10
@@ -154,17 +156,44 @@ typedef struct {
  * moved until the user puts it there (the drive root, "", is still a choice). */
 #define DEFAULT_SCAN_PATH "Lodestar"
 
-static config_t g_cfg = {1, 5, 1, DLC_EXTERNAL, {DEFAULT_SCAN_PATH}, 1, 5, 1, 1, -1, 1, 1, 0, 0};
+static config_t g_cfg = {1, 5, 1, DLC_EXTERNAL, {DEFAULT_SCAN_PATH}, 1, 5, 1, 1, -1, 1, 1, 0, 0, 0};
 
 /* WEBAPI-5: the whole config is main-loop state, but links callbacks need these few
  * fields from their own threads. Keep the mutex confined to copying a scalar/path; scans and
  * network work never run under it. */
 static pthread_mutex_t g_cfg_mu = PTHREAD_MUTEX_INITIALIZER;
 
+/* The PIN exists only for this payload run. It is generated when first needed and is never
+ * written to disk, the log or the notices API. */
+static char g_panel_pin[PANEL_PIN_DIGITS + 1];
+
+static void panel_pin_make(void) {
+    if (g_panel_pin[0])
+        return;
+    for (int i = 0; i < PANEL_PIN_DIGITS; i++) {
+        uint8_t b;
+        do {
+            arc4random_buf(&b, 1);
+        } while (b >= 250); /* rejection keeps every digit equally likely */
+        g_panel_pin[i] = (char)('0' + b % 10);
+    }
+    g_panel_pin[PANEL_PIN_DIGITS] = 0;
+}
+
+static void panel_pin_apply(const config_t *c) {
+    if (!c->pin) {
+        panel_pin_configure(0, NULL);
+        return;
+    }
+    panel_pin_make();
+    panel_pin_configure(1, g_panel_pin);
+}
+
 static void config_publish(const config_t *c) {
     pthread_mutex_lock(&g_cfg_mu);
     g_cfg = *c;
     pthread_mutex_unlock(&g_cfg_mu);
+    panel_pin_apply(c);
 }
 
 static int cfg_organize(void) {
@@ -379,6 +408,25 @@ static void notify_detail(const char *fmt, ...) {
     va_start(ap, fmt);
     notify_v(NOTIFY_INFO, 1, 0, fmt, ap);
     va_end(ap);
+}
+
+/* A secret shown on the console itself. record=0 is deliberate: the PIN must not come back
+ * through the notices API or the log. */
+static void notify_secret(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
+static void notify_secret(const char *fmt, ...) {
+    va_list ap;
+    va_start(ap, fmt);
+    notify_v(NOTIFY_INFO, 0, 1, fmt, ap);
+    va_end(ap);
+}
+
+static void notify_panel_pin(void) {
+    config_t c;
+    cfg_snapshot(&c);
+    if (c.pin && g_panel_pin[0])
+        notify_secret(TR("Lodestar panel PIN: %s. It is asked once in each browser.",
+                         "PIN del panel de Lodestar: %s. Se pide una vez en cada navegador."),
+                      g_panel_pin);
 }
 
 /* REG-6: a launch or a user-scoped install names a verified signed-in user, never 0 or -1. */
@@ -7521,7 +7569,7 @@ static int config_save(void) {
     buf_printf(&b, "ver=3\nbatch=%d\nbatch_size=%d\ndlc=%d\ndlc_mode=%s\ndlc_big=%d\nrestore_batch=%d\ninternal=%d\norganize=%d\nlang=%s\n",
                g_cfg.batch, g_cfg.batch_size, g_cfg.dlc, dlc_mode_name(g_cfg.dlc_mode), g_cfg.dlc_big, g_cfg.restore_batch,
                g_cfg.internal, g_cfg.organize, g_cfg.lang >= 0 ? lang_tag(g_cfg.lang) : "auto");
-    buf_printf(&b, "klog=%d\nautorun=%d\ncoexist_ack=%d\n", g_cfg.klog, g_cfg.autorun, g_cfg.coexist_ack);
+    buf_printf(&b, "klog=%d\nautorun=%d\ncoexist_ack=%d\npin=%d\n", g_cfg.klog, g_cfg.autorun, g_cfg.coexist_ack, g_cfg.pin);
     for (int i = 0; i < g_cfg.npaths; i++)
         buf_printf(&b, "path=%s\n", g_cfg.paths[i]);
     int rc = (!b.data || !b.len || write_file(CONFIG_PATH, b.data, b.len, 0666)) ? -1 : 0;
@@ -7574,6 +7622,8 @@ static void config_load(void) {
             c.autorun = atoi(line + 8) != 0;
         else if (!strncmp(line, "coexist_ack=", 12))
             c.coexist_ack = atoi(line + 12) != 0;
+        else if (!strncmp(line, "pin=", 4))
+            c.pin = atoi(line + 4) != 0;
         else if (!strncmp(line, "lang=", 5))
             c.lang = lang_from_tag(line + 5);
         else if (!strncmp(line, "path=", 5) && c.npaths < MAX_SCAN_PATHS &&
@@ -7622,11 +7672,11 @@ void app_config_json(buf_t *out) {
     buf_printf(out,
                "{\"batch\":%s,\"batch_size\":%d,\"dlc\":%s,\"dlc_mode\":\"%s\",\"dlc_big\":%s,\"internal\":%s,\"organize\":%s,"
                "\"restore_batch\":%d,\"max_restore_batch\":%d,"
-               "\"lang\":\"%s\",\"ui_lang\":\"%s\",\"klog\":%s,\"autorun\":%s,\"coexist_ack\":%s,\"restored_count\":%d,\"autorun_ok\":%s,\"autorun_path\":",
+               "\"pin\":%s,\"lang\":\"%s\",\"ui_lang\":\"%s\",\"klog\":%s,\"autorun\":%s,\"coexist_ack\":%s,\"restored_count\":%d,\"autorun_ok\":%s,\"autorun_path\":",
                c.batch ? "true" : "false", c.batch_size, c.dlc ? "true" : "false",
                dlc_mode_name(c.dlc_mode), c.dlc_big ? "true" : "false", c.internal ? "true" : "false",
                c.organize ? "true" : "false", c.restore_batch, MAX_RESTORE_BATCH,
-               c.lang >= 0 ? lang_tag(c.lang) : "auto", lang_tag(lang_current()), c.klog ? "true" : "false",
+               c.pin ? "true" : "false", c.lang >= 0 ? lang_tag(c.lang) : "auto", lang_tag(lang_current()), c.klog ? "true" : "false",
                c.autorun ? "true" : "false", c.coexist_ack ? "true" : "false", restored_count(RESTORED_LIST),
                pf ? "true" : "false");
     json_str(out, pf ? pf : "");
@@ -7698,6 +7748,8 @@ int app_config_set(const char *body, char *msg, size_t cap) {
                 c.lang = lang_from_tag(value); /* "auto" and anything else: the console's */
             else if (k == 11 && !strncmp(p, "coexist_ack", 11))
                 c.coexist_ack = atoi(value) != 0;
+            else if (k == 3 && !strncmp(p, "pin", 3))
+                c.pin = atoi(value) != 0;
             else if (k == 13 && !strncmp(p, "restore_batch", 13)) {
                 char *end;
                 long v = strtol(value, &end, 10);
@@ -7773,6 +7825,8 @@ int app_config_set(const char *body, char *msg, size_t cap) {
             g_migrated[i] = 0;
         breaker_init(&g_breaker, 0, 1);
     }
+    if (!previous.pin && c.pin)
+        notify_panel_pin();
     scan_request_why(0, SCAN_TRIG_CONFIG);
     snprintf(msg, cap, "%s", TR("Settings saved", "Ajustes guardados"));
     return 0;
@@ -8991,6 +9045,7 @@ int main(void) {
     g_web = web_listen();
     links_begin();
     notify_running();
+    notify_panel_pin();
     unlink(STATE_DIR "/stop");
     for (;;) {
         if (stop_requested() || exists(STATE_DIR "/stop")) {

@@ -27,6 +27,7 @@
 #include "https.h"
 #include "json.h"
 #include "links.h"
+#include "pinauth.h"
 #include "pkgmake.h"
 #include "rar5dec.h"
 
@@ -1115,6 +1116,18 @@ int main(int argc, char **argv) {
         /* the same bytes in the body are not the panel's header either */
         static const char smuggle[] = "POST /claim HTTP/1.1\r\nHost: relay\r\nContent-Length: 15\r\n\r\n\r\nX-Lodestar: 1";
         CHECK(relay_raw_status(smuggle, sizeof(smuggle) - 1) == 403);
+        /* the optional PIN is an additional header credential: absent, wrong or smuggled in
+         * the body fails closed even on loopback; the exact header passes */
+        panel_pin_configure(1, "123456");
+        static const char nopin[] = "POST /claim HTTP/1.1\r\nHost: relay\r\nX-Lodestar: 1\r\nContent-Length: 0\r\n\r\n";
+        CHECK(relay_raw_status(nopin, sizeof(nopin) - 1) == 401);
+        static const char wrongpin[] = "POST /claim HTTP/1.1\r\nHost: relay\r\nX-Lodestar: 1\r\nX-Lodestar-PIN: 000000\r\nContent-Length: 0\r\n\r\n";
+        CHECK(relay_raw_status(wrongpin, sizeof(wrongpin) - 1) == 401);
+        static const char bodypin[] = "POST /claim HTTP/1.1\r\nHost: relay\r\nX-Lodestar: 1\r\nContent-Length: 24\r\n\r\nX-Lodestar-PIN: 123456";
+        CHECK(relay_raw_status(bodypin, sizeof(bodypin) - 1) == 401);
+        static const char goodpin[] = "POST /claim HTTP/1.1\r\nHost: relay\r\nX-Lodestar: 1\r\nX-Lodestar-PIN: 123456\r\nContent-Length: 0\r\n\r\n";
+        CHECK(relay_raw_status(goodpin, sizeof(goodpin) - 1) == 200);
+        panel_pin_configure(0, NULL);
         g_slow_us = 0;
         g_links_threads = 4;
     }

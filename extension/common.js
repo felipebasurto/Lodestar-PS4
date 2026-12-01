@@ -11,7 +11,7 @@ function msg(key, sub) { return api.i18n.getMessage(key, sub) || key; }
    relay: this browser fetches the blocks of the console's downloads (relay.js).
    basket: RAR parts waiting for the rest, [{line, name, base}]. */
 function settings() {
-  return api.storage.local.get({ host: '', dest: '', on: true, relay: false, basket: [] });
+  return api.storage.local.get({ host: '', dest: '', on: true, relay: false, basket: [], pin: '' });
 }
 function save(obj) { return api.storage.local.set(obj); }
 
@@ -55,8 +55,9 @@ function panel(host, path, opts) {
 /* The links to the console: {ok, message} as Lodestar answers. */
 /* The X-Lodestar headers are Lodestar's canonical panel protocol; the payload keeps
    the X-PS4Mount names as legacy aliases for older clients. */
-function sendLinks(host, dest, lines, password) {
+function sendLinks(host, dest, lines, password, pin) {
   var h = { 'X-Lodestar': '1', 'Content-Type': 'text/plain; charset=utf-8' };
   if (password) h['X-Lodestar-Password'] = encodeURIComponent(password);
+  if (pin) h['X-Lodestar-PIN'] = pin;
   return panel(host, '/api/links/add?dest=' + encodeURIComponent(dest), { method: 'POST', headers: h, body: lines.join('\n') });
 }

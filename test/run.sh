@@ -125,11 +125,11 @@ $CC $FLAGS -o "$B/env_test" test/env_test.c src/coexist.c src/autorun.c src/buil
 "$B/env_test"
 
 echo "== web panel server"
-$CC $FLAGS -Itest -o "$B/http_test" test/http_test.c test/stubs.c src/web.c src/lang.c src/build.c src/mem.c src/crypto.c -lpthread
+$CC $FLAGS -Itest -o "$B/http_test" test/http_test.c test/stubs.c src/web.c src/pinauth.c src/lang.c src/build.c src/mem.c src/crypto.c -lpthread
 "$B/http_test"
 
 echo "== web panel peer authorization"
-$CC $FLAGS -Itest -o "$B/web_test" test/web_test.c test/stubs.c src/web.c src/lang.c src/build.c src/mem.c src/crypto.c -lpthread
+$CC $FLAGS -Itest -o "$B/web_test" test/web_test.c test/stubs.c src/web.c src/pinauth.c src/lang.c src/build.c src/mem.c src/crypto.c -lpthread
 "$B/web_test"
 
 echo "== native panel API (PANEL-5) =="
@@ -176,7 +176,7 @@ echo "== exFAT offline extent mapper (tools/exfatmap.py)"
 python3 -I test/exfatmap_test.py
 
 echo "== downloads from links"
-$CC $FLAGS $BRF $LAF -Itest -o "$B/links_test" test/links_test.c src/links.c src/rar5dec.c src/https.c src/json.c src/lang.c src/build.c src/mem.c \
+$CC $FLAGS $BRF $LAF -Itest -o "$B/links_test" test/links_test.c src/links.c src/pinauth.c src/rar5dec.c src/https.c src/json.c src/lang.c src/build.c src/mem.c \
     src/crypto.c src/check.c src/pkg.c src/la_alloc.c "$BR/libbearssl.a" "$LA/libarchive.a" -lpthread
 "$B/links_test"
 

@@ -144,7 +144,8 @@ model (including that the server checks for the custom header's presence), an en
 in which every entry has `method`, `path`, `mutating` and `summary`, and safety rails.
 In that list `mutating` means intentionally starting or changing application/system state or
 work; temporary validation files and read-only network probes are not mutations. The manifest
-is static apart from those versioned constants, uses no application locks and is worker-safe.
+is static apart from those versioned constants and the synchronized boolean `write_auth.pin.enabled`
+(with its inverse safety-rail state), uses no application locks and is worker-safe.
 
 `GET /api/status` returns a lightweight JSON snapshot with `product`, `version`,
 `api_version`, `setup`, `db_corrupt`, `db_corrupt_reason`, `coexist`, `activity`, `queues`, at most five recent `notices`, and key
@@ -172,10 +173,12 @@ must carry the panel header and come from an allowed
 local/non-public IPv4 peer. `X-Lodestar: 1` is accepted everywhere the panel header is
 required. `X-PS4Mount: 1` remains accepted as a legacy alias for existing panels, extensions
 and scripts. Archive passwords may be sent as `X-Lodestar-Password`; the legacy
-`X-PS4Mount-Password` remains accepted as its alias. This rule does not add a token,
-change the port assignments, or weaken the network boundary.
+`X-PS4Mount-Password` remains accepted as its alias. This rule does not change the port
+assignments or weaken the network boundary. When optional PIN protection is enabled,
+`X-Lodestar-PIN` or the per-run `lodestar_session` cookie is an additional required credential
+as specified in PANEL-16; when it is disabled, no credential is required beyond this rule.
 Check: test through `test/http_test.c`; read for header-block-only parsing in `may_write`.
-Source: Lodestar compatibility contract.
+Source: Lodestar compatibility contract; GitHub issue #10.
 
 ### WEBAPI-9: `/api/log` metadata is additive
 `GET /api/log` keeps returning the JSON string field `log` with the same tail of
@@ -201,9 +204,11 @@ Source: user direction (2026-11-26): laser-focus the repository on USB hard driv
 A mutating panel request whose peer cannot be identified, or whose network peer is not an allowed local
 IPv4 peer, is refused. Unix sockets are accepted only for the host-test harness. The links relay derives
 authentication only from the request header block, never from body bytes, admits only local-network IPv4
-helpers, and parses Content-Length strictly.
-Check: test (network security boundary). Tests: `test/web_test.c`, `test/links_test.c`.
-Source: web/relay authorization audit 2026-11-29.
+helpers, and parses Content-Length strictly. Optional PIN authentication (PANEL-16) is derived only from
+the header block too: `X-Lodestar-PIN` or the `Cookie` header, never from a form field, link text, or relay
+block body. `POST /api/pin` is the sole bootstrap route and does not itself perform an application mutation.
+Check: test (network security boundary). Tests: `test/web_test.c`, `test/http_test.c`, `test/links_test.c`.
+Source: web/relay authorization audit 2026-11-29; GitHub issue #10.
 
 ### WEBAPI-12: outbound HTTP framing is strict and size arithmetic saturates
 Outbound URL parsing rejects malformed ports, trailing authority garbage, userinfo ambiguity, spaces and

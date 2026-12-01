@@ -41,7 +41,7 @@ function takeOne(item, name, kind, url) {
     var line = lineOf(url, name);
     function finish(kind) {
       if (kind === 'file') {
-        return sendLinks(s.host, s.dest, [line], '').then(function (j) {
+        return sendLinks(s.host, s.dest, [line], '', s.pin).then(function (j) {
           notify(j.ok ? msg('sent', [name]) : msg('refused', [j.message || '?']));
           if (!j.ok) return false;
           cancelDownload(item.id);

@@ -161,7 +161,7 @@ Carga el payload y pulsa **✕**. La app también reintenta sola cada pocos segu
 
 ![Panel web](panel-main-es.png)
 
-Abre `http://<IP de la PS4>:8780` desde un equipo de tu red. **No tiene contraseña:** úsalo solo en una red de confianza.
+Abre `http://<IP de la PS4>:8780` desde un equipo de tu red. Por defecto no pide PIN. Si activas **Pedir un PIN antes de hacer cambios** en Ajustes, la consola muestra un PIN de seis dígitos en una notificación al arrancar Lodestar y el navegador lo pide una vez. El PIN no se guarda en el registro ni en la configuración; cambia al cargar Lodestar de nuevo. Aun con PIN es HTTP local: úsalo solo en una red de confianza.
 
 - **Arriba:** Buscar juegos, Enviar paquetes, Importar desde URL, las notificaciones y **Más** (Ajustes, Quitar varios, Log y Detener).
 - **Encima de la lista:** el buscador, los filtros por estado y por plataforma, y el espacio libre de cada unidad.

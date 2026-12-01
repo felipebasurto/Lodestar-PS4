@@ -48,6 +48,7 @@ settings().then(function (s) {
   $('host').value = s.host;
   $('on').checked = s.on;
   $('relay').checked = s.relay;
+  $('pin').value = s.pin || '';
   renderBasket(s.basket);
   if (s.host) connect(s.host, s.dest);
 });
@@ -63,6 +64,7 @@ $('test').onclick = function () {
 };
 $('dest').onchange = function () { save({ dest: $('dest').value }); };
 $('on').onchange = function () { save({ on: $('on').checked }); };
+$('pin').onchange = function () { save({ pin: $('pin').value.replace(/[^0-9]/g, '').slice(0, 6) }); };
 $('relay').onchange = function () {
   if (!$('relay').checked) { save({ relay: false }); return; }
   /* fetching the files means reaching any site: asked from this click */
@@ -76,7 +78,7 @@ $('send').onclick = function () {
   settings().then(function (s) {
     if (!s.host || !s.dest) { status('bstatus', msg('setUpFirst'), 'bad'); return; }
     status('bstatus', msg('sending'));
-    sendLinks(s.host, s.dest, s.basket.map(function (b) { return b.line; }), $('pw').value).then(function (j) {
+    sendLinks(s.host, s.dest, s.basket.map(function (b) { return b.line; }), $('pw').value, s.pin).then(function (j) {
       status('bstatus', j.message || '', j.ok ? 'good' : 'bad');
       if (j.ok) {
         api.runtime.sendMessage('relay');

@@ -32,6 +32,7 @@
 #include "https.h"
 #include "lang.h"
 #include "mem.h"
+#include "pinauth.h"
 #include "rar5dec.h"
 #include "webnet.h"
 
@@ -978,6 +979,18 @@ static unsigned long long relay_content_length(const char *req, const char *end)
     return n ? r : UINT64_MAX;
 }
 
+/* The optional PIN is a header-block credential too; link or block bytes never authenticate. */
+static int relay_pin_ok(const char *req, const char *end) {
+    size_t n = 0;
+    const char *v = relay_header(req, end, "X-Lodestar-PIN:", &n);
+    if (!v || n != PANEL_PIN_DIGITS)
+        return 0;
+    char pin[PANEL_PIN_DIGITS + 1];
+    memcpy(pin, v, n);
+    pin[n] = 0;
+    return panel_pin_check(pin);
+}
+
 /* Helpers are computers of the same local network, not any host that can reach the port. */
 static int relay_peer_ok(int fd) {
     struct sockaddr_storage ss;
@@ -1011,6 +1024,8 @@ static void *relay_conn(void *arg) {
         char path[512];
         if (!ours || !relay_peer_ok(fd) || sscanf(req, "POST %511s", path) != 1)
             relay_reply(fd, "403 Forbidden", "{\"ok\":false}");
+        else if (panel_pin_required() && !relay_pin_ok(req, end))
+            relay_reply(fd, "401 Unauthorized", "{\"ok\":false,\"error\":\"pin_required\"}");
         else if (!strcmp(path, "/claim"))
             relay_claim(fd);
         else if (!strncmp(path, "/put?", 5) || !strncmp(path, "/drop?", 6))

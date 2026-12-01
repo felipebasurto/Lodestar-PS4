@@ -46,8 +46,8 @@ ok(man.optional_host_permissions.length === 2 && !man.host_permissions, 'no site
 
 // --- a refused or unreachable console must not cost the user the browser download
 function backgroundCase(send, failSave) {
-  const store = { host: 'ps4', dest: 'usb0', on: true, relay: false, basket: [] };
-  const calls = { cancel: 0, erase: 0, notify: [] };
+  const store = { host: 'ps4', dest: 'usb0', on: true, relay: false, basket: [], pin: '123456' };
+  const calls = { cancel: 0, erase: 0, notify: [], requests: [] };
   const chrome = {
     i18n: { getMessage: (key) => key },
     storage: { local: {
@@ -72,7 +72,8 @@ function backgroundCase(send, failSave) {
   };
   const c = {
     chrome, URL, console,
-    fetch: (url) => {
+    fetch: (url, opts) => {
+      calls.requests.push({ url: String(url), opts: opts || {} });
       if (String(url).indexOf('/api/links/add') >= 0) {
         if (send === 'down') return Promise.reject(new Error('no route'));
         return Promise.resolve({ ok: true, json: () => Promise.resolve(send === 'ok' ? { ok: true, message: 'taken' } : { ok: false, message: 'no room' }) });
@@ -98,6 +99,13 @@ async function directDownload(send) {
   ok(down.taken === false && down.calls.cancel === 0, 'an unreachable console leaves the browser download alive');
   const accepted = await directDownload('ok');
   ok(accepted.taken === true && accepted.calls.cancel === 1 && accepted.calls.erase === 1, 'an accepted direct download is cancelled here');
+  const sentPin = accepted.calls.requests.find(r => r.url.indexOf('/api/links/add') >= 0);
+  ok(sentPin && sentPin.opts.headers['X-Lodestar-PIN'] === '123456', 'the extension sends its configured PIN with panel writes');
+
+  const relayCase = backgroundCase('ok');
+  relayCase.c.relayPost('ps4', '/claim', null, '123456');
+  const relayPin = relayCase.calls.requests.find(r => r.url.indexOf(':8781/claim') >= 0);
+  ok(relayPin && relayPin.opts.headers['X-Lodestar-PIN'] === '123456', 'the extension sends its configured PIN with relay blocks');
   const part = backgroundCase('ok');
   const partTaken = await part.c.take({ id: 8, url: 'https://files.example/Game.part1.rar' }, 'Game.part1.rar');
   ok(partTaken === true && part.calls.cancel === 1, 'a RAR part still waits in the basket, not in the browser downloads');

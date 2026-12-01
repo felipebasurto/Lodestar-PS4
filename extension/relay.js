@@ -9,27 +9,29 @@ var WORKERS = 12, running = 0, fails = 0, relayPort = 8781;
 
 function sleep(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
 
-function relayPost(host, path, body) {
-  return fetch('http://' + host + ':' + relayPort + path, { method: 'POST', headers: { 'X-Lodestar': '1' }, body: body || '' });
+function relayPost(host, path, body, pin) {
+  var h = { 'X-Lodestar': '1' };
+  if (pin) h['X-Lodestar-PIN'] = pin;
+  return fetch('http://' + host + ':' + relayPort + path, { method: 'POST', headers: h, body: body || '' });
 }
 
-async function relayWorker(host) {
+async function relayWorker(host, pin) {
   running++;
   try {
     for (;;) {
-      var j = await (await relayPost(host, '/claim')).json();
-      if (j.idle) break;
+      var j = await (await relayPost(host, '/claim', null, pin)).json();
+      if (j.idle || j.error === 'pin_required') break;
       if (j.wait) { await sleep(j.wait); continue; }
       var q = '?job=' + j.job + '&vol=' + j.vol + '&block=' + j.block, ok = false;
       try {
         var r = await fetch(j.url, { headers: { Range: 'bytes=' + j.from + '-' + (j.to - 1) }, credentials: 'include', cache: 'no-store' });
         if (r.status === 206) {
           var b = await r.arrayBuffer();
-          ok = b.byteLength === j.to - j.from && (await relayPost(host, '/put' + q, b)).ok;
+          ok = b.byteLength === j.to - j.from && (await relayPost(host, '/put' + q, b, pin)).ok;
         }
       } catch (e) { console.log('relay block', j.block, e); }
       if (ok) { fails = 0; continue; }
-      await relayPost(host, '/drop' + q).catch(function () {});
+      await relayPost(host, '/drop' + q, null, pin).catch(function () {});
       /* the site refuses this browser: the console does it alone for a while */
       if (++fails >= WORKERS * 2) { fails = 0; await sleep(60000); break; }
       await sleep(2000);
@@ -47,7 +49,7 @@ function relayKick() {
     return panel(s.host, '/api/links').then(function (j) {
       if (!j.relay_port) return;
       relayPort = j.relay_port;
-      while (running < WORKERS) relayWorker(s.host);
+      while (running < WORKERS) relayWorker(s.host, s.pin);
     });
   }).catch(function () {});
 }

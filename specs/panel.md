@@ -59,11 +59,53 @@ show the error and keep the count and action available for retry.
 
 ### PANEL-4: write requests come only from local network addresses
 
-The panel has no password. A write request must carry the panel header and come from loopback,
-a private LAN range, link-local, carrier-grade NAT space, or a local socket. Public IPv4 addresses
-are refused before any file or settings write.
+A write request must carry the panel header and come from loopback, a private LAN range,
+link-local, carrier-grade NAT space, or a local socket. Public IPv4 addresses are refused before
+any file or settings write. The optional PIN of PANEL-16 is an additional boundary, never a
+replacement for this network boundary.
 Check: test (keep bar 2: security boundary). Test: `test/unit.c` › `test_web_net`.
 Source: existing panel threat model.
+
+### PANEL-16: an optional per-run PIN protects writes without storing a secret
+
+PIN protection is off by default, so existing extensions and scripts keep working until the user
+turns it on. `GET /api/config` exposes only the boolean `pin`; `POST /api/config` accepts
+`pin=0|1`. The secret itself is six digits generated from the operating system's random source
+the first time protection is enabled in a payload run, is kept only in memory for that run, and
+is never written to `config.txt`, the log, notices, the API, or the repository. When protection
+is active at startup, and again when it is enabled later, the console shows it in a popup-only
+notification (`record=0`) in English or Spanish; because it is not recorded, that notification
+does not leak through `/api/status`, `/api/games`, or `/api/log`.
+
+While enabled, every POST on the panel port from a peer other than AF_INET loopback must both
+pass PANEL-4 and authenticate with either the exact `X-Lodestar-PIN: <six digits>` header or a
+valid `lodestar_session` cookie. AF_INET loopback is exempt so the native PS4 panel app, which
+is itself a local console process outside the LAN threat model, can keep using the loopback API;
+Unix sockets are not exempt because they exist only in the host-test harness. A missing or wrong
+credential is refused before the body or application dispatch with `401 Unauthorized`,
+`WWW-Authenticate: Lodestar-PIN`, and JSON `{"ok":false,"error":"pin_required"}`. Reads remain
+unauthenticated. PIN authentication never weakens the panel-header or local-network requirements.
+
+`POST /api/pin` (itself requiring the panel header and a local peer, but exempt from already
+having a credential) takes the form field `pin=<six digits>`. When protection is off it returns
+`{"ok":true,"pin_required":false}`; when the PIN is correct it returns
+`{"ok":true,"pin_required":true}` and a session cookie
+`lodestar_session=<32 lowercase hex characters>; Path=/; HttpOnly; SameSite=Strict`; otherwise
+it returns the same 401 `pin_required` response. The session token is random per payload run,
+compared exactly, never logged, and invalid after reload. The browser panel asks for the PIN once
+after a 401, validates it through this endpoint, relies on the HttpOnly session cookie for later
+writes, and does not persist the PIN in browser storage.
+
+Machine clients and the browser extension may instead send `X-Lodestar-PIN` on every write.
+The links relay port uses the same optional PIN rule for `/claim`, `/put` and `/drop` (without a
+loopback exemption, because the native app does not use the relay); the extension's relay sends
+the PIN the user configured. This is a casual LAN access barrier over plaintext HTTP, not a
+strong authentication system: users who need stronger isolation must stop the payload or keep it
+off untrusted networks.
+Check: test (keep bar 2: security boundary; public HTTP contract). Tests: `test/http_test.c`,
+`test/links_test.c`, `test/web/panel.test.js`, `test/web/extension.test.js`; read for popup-only
+notification wiring and native-loopback use.
+Source: GitHub issue #10 (optional panel PIN), 2026-12-01.
 
 ### PANEL-5: the PS4 tile opens a native controller interface
 
