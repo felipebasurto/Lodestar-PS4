@@ -97,14 +97,25 @@ without rotating or reissuing that cookie; otherwise the route returns the same 
 logged, and invalid after reload. The browser panel first probes this bootstrap route without a
 PIN, asks the user only when that probe is refused, validates the answer through the same
 endpoint, relies on the HttpOnly session cookie for later writes and reloads, and does not
-persist the PIN in browser storage.
+persist the PIN in browser storage. When a later write is refused with `pin_required` anyway
+(for example because Lodestar restarted and the session died with it), the panel runs the same
+probe-and-ask flow once more and retries that write once instead of dead-ending on the error;
+if the user cancels the prompt or the panel cannot verify the PIN, the write fails.
 
 Machine clients and the browser extension may instead send `X-Lodestar-PIN` on every write.
 The links relay port uses the same optional PIN rule for `/claim`, `/put` and `/drop` (without a
-loopback exemption, because the native app does not use the relay); the extension's relay sends
-the PIN the user configured. This is a casual LAN access barrier over plaintext HTTP, not a
-strong authentication system: users who need stronger isolation must stop the payload or keep it
-off untrusted networks.
+loopback exemption, because the native app does not use the relay). The extension sends the PIN
+the user configured.
+
+Because six digits are otherwise cheap to guess online, PIN verification is throttled wherever
+it happens (the panel port and the links relay share one counter): after five wrong PINs inside
+a sixty-second window, every further PIN comparison fails — even a correct one — until the
+window ends. The refusal is the same `pin_required` response, so the throttle itself is not an
+oracle. A correct PIN inside budget resets the counter, reconfiguring or disabling protection
+resets it, and session-cookie checks are not throttled (the token is a 128-bit random value, so
+guessing it is already out of reach). This is a casual LAN access barrier over plaintext HTTP,
+not a strong authentication system: users who need stronger isolation must stop the payload or
+keep it off untrusted networks.
 Check: test (keep bar 2: security boundary; public HTTP contract). Tests: `test/http_test.c`,
 `test/links_test.c`, `test/web/panel.test.js`, `test/web/extension.test.js`; read for popup-only
 notification wiring and native-loopback use.

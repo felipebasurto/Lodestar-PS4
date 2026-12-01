@@ -125,7 +125,7 @@ $CC $FLAGS -o "$B/env_test" test/env_test.c src/coexist.c src/autorun.c src/buil
 "$B/env_test"
 
 echo "== web panel server"
-$CC $FLAGS -Itest -o "$B/http_test" test/http_test.c test/stubs.c src/web.c src/pinauth.c src/lang.c src/build.c src/mem.c src/crypto.c -lpthread
+$CC $FLAGS -DPANEL_PIN_HOST_TEST -Itest -o "$B/http_test" test/http_test.c test/stubs.c src/web.c src/pinauth.c src/lang.c src/build.c src/mem.c src/crypto.c -lpthread
 "$B/http_test"
 
 echo "== web panel peer authorization"

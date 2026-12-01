@@ -14,6 +14,35 @@ static int g_enabled;
 static char g_pin[PANEL_PIN_DIGITS + 1];
 static char g_session[PANEL_SESSION_HEX + 1];
 
+/* Guessing throttle: a fixed window opens at the first wrong PIN and closes
+ * PANEL_PIN_FAIL_WINDOW seconds later no matter how many wrong guesses follow. */
+static long g_fail_window_start;
+static int g_fail_count;
+#ifdef PANEL_PIN_HOST_TEST
+static long (*g_now)(void);
+#endif
+
+static long pin_now(void) {
+#ifdef PANEL_PIN_HOST_TEST
+    if (g_now)
+        return g_now();
+#endif
+    struct timespec ts;
+    if (clock_gettime(CLOCK_MONOTONIC, &ts))
+        return 0;
+    return ts.tv_sec;
+}
+
+#ifdef PANEL_PIN_HOST_TEST
+void panel_pin_test_clock(long (*now)(void)) {
+    pthread_mutex_lock(&g_pin_mu);
+    g_now = now;
+    g_fail_count = 0;
+    g_fail_window_start = 0;
+    pthread_mutex_unlock(&g_pin_mu);
+}
+#endif
+
 static int pin_digits(const char *pin) {
     if (!pin)
         return 0;
@@ -44,6 +73,8 @@ static void random_hex(char *out, size_t hex) {
 void panel_pin_configure(int enabled, const char *pin) {
     pthread_mutex_lock(&g_pin_mu);
     int valid = enabled && pin_digits(pin);
+    g_fail_count = 0;
+    g_fail_window_start = 0;
     if (valid && g_enabled && !strcmp(g_pin, pin)) {
         pthread_mutex_unlock(&g_pin_mu);
         return;
@@ -78,7 +109,23 @@ int panel_pin_check(const char *pin) {
     if (!pin || strlen(pin) != PANEL_PIN_DIGITS)
         return 0;
     pthread_mutex_lock(&g_pin_mu);
-    int ok = g_enabled && pin_digits(g_pin) && ct_equal(pin, g_pin, PANEL_PIN_DIGITS);
+    long now = pin_now();
+    if (g_fail_count && now - g_fail_window_start >= PANEL_PIN_FAIL_WINDOW) {
+        g_fail_count = 0;
+        g_fail_window_start = 0;
+    }
+    int ok = 0;
+    if (g_enabled && g_fail_count < PANEL_PIN_FAIL_LIMIT) {
+        ok = ct_equal(pin, g_pin, PANEL_PIN_DIGITS);
+        if (ok) {
+            g_fail_count = 0;
+            g_fail_window_start = 0;
+        } else {
+            if (!g_fail_count)
+                g_fail_window_start = now;
+            g_fail_count++;
+        }
+    }
     pthread_mutex_unlock(&g_pin_mu);
     return ok;
 }

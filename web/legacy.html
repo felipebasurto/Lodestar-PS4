@@ -213,8 +213,9 @@ function say(text) {
   clearTimeout(msgTimer);
   msgTimer = setTimeout(function () { m.style.display = 'none'; }, 6000);
 }
-/* done(err, json): err is a message when the request failed. */
-function api(path, method, body, done) {
+/* done(err, json, status): err is a message when the request failed. A write refused with
+ * pin_required re-authenticates through pinSession and retries once (PANEL-16). */
+function api(path, method, body, done, pinRetried) {
   var x = new XMLHttpRequest();
   x.open(method || 'GET', path, true);
   x.setRequestHeader('X-Lodestar', '1');
@@ -223,31 +224,49 @@ function api(path, method, body, done) {
     if (x.readyState !== 4) return;
     var j = null;
     try { j = JSON.parse(x.responseText); } catch (e) {}
+    if (x.status === 401 && j && j.error === 'pin_required' && !pinRetried && method === 'POST' && path !== '/api/pin') {
+      pinSession(function (ok) {
+        if (ok) api(path, method, body, done, true);
+        else if (done) done('pin_required', j, x.status);
+      });
+      return;
+    }
     if (!done) return;
-    if (x.status !== 200 || !j) done((j && j.error) || ('HTTP ' + x.status), j);
-    else done(null, j);
+    if (x.status !== 200 || !j) done((j && j.error) || ('HTTP ' + x.status), j, x.status);
+    else done(null, j, x.status);
   };
   x.send(body === undefined ? null : body);
 }
-var pinAsking = false;
-function askPin() {
-  if (pinAsking) return;
-  pinAsking = true;
+/* Prompts until the PIN validates or the user cancels; done(true) only with a session. */
+function askPinLoop(done) {
   var pin = prompt(t('Enter the panel PIN shown on the console:'));
-  if (pin === null) { pinAsking = false; return; }
-  api('/api/pin', 'POST', 'pin=' + encodeURIComponent(pin), function (err) {
-    pinAsking = false;
-    if (err) {
-      say(t('Wrong PIN. Try again or cancel.'));
-      askPin();
-    }
+  if (pin === null) { done(false); return; }
+  api('/api/pin', 'POST', 'pin=' + encodeURIComponent(pin), function (err, j, status) {
+    if (!err) { done(true); return; }
+    if (status !== 401 || err !== 'pin_required') { done(false); return; }
+    say(t('Wrong PIN. Try again or cancel.'));
+    askPinLoop(done);
   });
 }
-function ensurePin() {
-  api('/api/pin', 'POST', '', function (err) { if (err) askPin(); });
+/* Probes the bootstrap route first and asks only when the probe is refused, so a live
+ * session cookie means no prompt. Concurrent callers share one flow. */
+var pinFlow = null;
+function pinFinish(ok) {
+  var q = pinFlow;
+  pinFlow = null;
+  for (var i = 0; i < q.length; i++) q[i](ok);
+}
+function pinSession(done) {
+  if (pinFlow) { pinFlow.push(done); return; }
+  pinFlow = [done];
+  api('/api/pin', 'POST', '', function (err, j, status) {
+    if (!err) { pinFinish(true); return; }
+    if (status !== 401 || err !== 'pin_required') { pinFinish(false); return; }
+    askPinLoop(pinFinish);
+  });
 }
 function checkPinConfig() {
-  api('/api/config', 'GET', null, function (err, c) { if (!err && c.pin) ensurePin(); });
+  api('/api/config', 'GET', null, function (err, c) { if (!err && c.pin) pinSession(function () {}); });
 }
 
 var currentView = 'v-games', gamesScrollY = 0;
@@ -568,7 +587,7 @@ $('s-save').onclick = function () {
     '&internal=' + ($('s-internal').checked ? 1 : 0) + '&pin=' + ($('s-pin').checked ? 1 : 0) + '&restore_batch=' + $('s-rsize').value + '&lang=' + $('s-lang').value + '&paths=' + encodeURIComponent($('s-paths').value);
   api('/api/config', 'POST', body, function (err, j) {
     say(err ? (j && j.error ? j.error : t('Error: {0}', err)) : j.message);
-    if (!err) { show('v-games'); if ($('s-pin').checked) ensurePin(); load(); }
+    if (!err) { show('v-games'); if ($('s-pin').checked) pinSession(function () {}); load(); }
   });
 };
 /* Saves the group size, then starts moving back (body: selected games, or '' for all). */

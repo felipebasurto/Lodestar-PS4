@@ -1127,6 +1127,11 @@ int main(int argc, char **argv) {
         CHECK(relay_raw_status(bodypin, sizeof(bodypin) - 1) == 401);
         static const char goodpin[] = "POST /claim HTTP/1.1\r\nHost: relay\r\nX-Lodestar: 1\r\nX-Lodestar-PIN: 123456\r\nContent-Length: 0\r\n\r\n";
         CHECK(relay_raw_status(goodpin, sizeof(goodpin) - 1) == 200);
+        /* the relay is inside the same guessing budget: five wrong PINs close it even
+         * to the right one until the window ends (PANEL-16) */
+        for (int i = 0; i < PANEL_PIN_FAIL_LIMIT; i++)
+            CHECK(relay_raw_status(wrongpin, sizeof(wrongpin) - 1) == 401);
+        CHECK(relay_raw_status(goodpin, sizeof(goodpin) - 1) == 401);
         panel_pin_configure(0, NULL);
         g_slow_us = 0;
         g_links_threads = 4;

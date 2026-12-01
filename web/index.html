@@ -399,32 +399,58 @@ function esc(s) { return String(s).replace(/[&<>"']/g, function (c) { return '&#
 function gb(n) { return (n / 1073741824).toFixed(n >= 10737418240 ? 0 : 1) + ' GB'; }
 function toast(msg) { var t = $('toast'); t.textContent = msg; t.style.display = 'block'; clearTimeout(toast.t); toast.t = setTimeout(function () { t.style.display = 'none'; }, 4000); }
 
-var pinAsking = false;
-function askPin() {
-  if (pinAsking) return;
-  pinAsking = true;
+/* Prompts until the PIN validates or the user cancels; resolves true only with a session. */
+function askPinLoop() {
   var pin = prompt(t('Enter the panel PIN shown on the console:'));
-  if (pin === null) { pinAsking = false; return; }
-  api('/api/pin', 'POST', 'pin=' + encodeURIComponent(pin)).then(function () {
-    pinAsking = false;
-  }).catch(function () {
-    pinAsking = false;
+  if (pin === null) return Promise.resolve(false);
+  return api('/api/pin', 'POST', 'pin=' + encodeURIComponent(pin)).then(function () {
+    return true;
+  }).catch(function (e) {
+    if (!e || !e.pinRequired) return false;
     toast(t('Wrong PIN. Try again or cancel.'));
-    askPin();
+    return askPinLoop();
   });
 }
-function ensurePin() {
-  api('/api/pin', 'POST', '').catch(askPin);
+/* Probes the bootstrap route first and asks only when the probe is refused, so a live
+ * session cookie means no prompt (PANEL-16). Shared while one flow is in flight. */
+function pinSession() {
+  if (pinSession.p) return pinSession.p;
+  pinSession.p = api('/api/pin', 'POST', '').then(function () {
+    return true;
+  }, function (e) {
+    return e && e.pinRequired ? askPinLoop() : false;
+  }).catch(function () {
+    return false;
+  }).then(function (ok) {
+    pinSession.p = null;
+    return ok;
+  });
+  return pinSession.p;
 }
 function checkPinConfig() {
-  api('/api/config').then(function (c) { if (c.pin) ensurePin(); }).catch(function () {});
+  api('/api/config').then(function (c) { if (c.pin) pinSession(); }).catch(function () {});
 }
 
-function api(path, method, body) {
+function api(path, method, body, pinRetried) {
   var opt = {method: method || 'GET', cache: 'no-store', headers: {'X-Lodestar': '1'}};
   if (body !== undefined) { opt.body = body; opt.headers['Content-Type'] = 'application/x-www-form-urlencoded'; }
   return fetch(path, opt).then(function (r) {
-    return r.json().then(function (j) { if (!r.ok) throw new Error(j.error || r.status); return j; });
+    return r.json().then(function (j) {
+      if (!r.ok) {
+        var e = new Error((j && (j.error || j.message)) || r.status);
+        e.pinRequired = r.status === 401 && j && j.error === 'pin_required';
+        throw e;
+      }
+      return j;
+    });
+  }).catch(function (e) {
+    if (!e || !e.pinRequired || pinRetried || path === '/api/pin' || method !== 'POST')
+      throw e;
+    /* Lodestar may have restarted since the page loaded: re-authenticate and retry once. */
+    return pinSession().then(function (ok) {
+      if (!ok) throw e;
+      return api(path, method, body, true);
+    });
   });
 }
 var maxRestore = 10;
@@ -792,7 +818,10 @@ $('panel-tools').addEventListener('click', function (e) {
 $('grid').addEventListener('click', onAction);
 $('g-actions').addEventListener('click', onAction);
 $('q').addEventListener('input', render);
-$('rescan').onclick = function () { api('/api/rescan', 'POST').then(function (j) { toast(j.message); setTimeout(load, 3000); }); };
+$('rescan').onclick = function () {
+  api('/api/rescan', 'POST').then(function (j) { toast(j.message); setTimeout(load, 3000); })
+    .catch(function (err) { toast(t('Error: {0}', err.message)); });
+};
 $('cx-use').onclick = function () {
   var btn = $('cx-use');
   btn.disabled = true;
@@ -962,9 +991,8 @@ $('setform').onsubmit = function (e) {
   var body = 'batch=' + ($('s-batch').checked ? 1 : 0) + '&batch_size=' + encodeURIComponent($('s-size').value) +
     '&dlc_mode=' + dlcMode + '&dlc=' + (dlcMode !== 'off' ? 1 : 0) + '&dlc_big=' + ($('s-dlcbig').checked ? 1 : 0) +
     '&internal=' + ($('s-internal').checked ? 1 : 0) + '&organize=' + ($('s-organize').checked ? 1 : 0) + '&klog=' + ($('s-klog').checked ? 1 : 0) + '&autorun=' + ($('s-autorun').checked ? 1 : 0) + '&pin=' + ($('s-pin').checked ? 1 : 0) + '&restore_batch=' + $('s-rsize').value + '&lang=' + $('s-lang').value + '&paths=' + encodeURIComponent($('s-paths').value);
-  fetch('/api/config', {method: 'POST', cache: 'no-store', headers: {'X-Lodestar': '1', 'Content-Type': 'application/x-www-form-urlencoded'}, body: body})
-    .then(function (r) { return r.json(); })
-    .then(function (j) { toast(j.message || j.error); if (j.ok) { $('setdlg').close(); if ($('s-pin').checked) ensurePin(); load(); } })
+  api('/api/config', 'POST', body)
+    .then(function (j) { toast(j.message || j.error); if (j.ok) { $('setdlg').close(); if ($('s-pin').checked) pinSession(); load(); } })
     .catch(function (err) { toast(t('Error: {0}', err.message)); });
 };
 /* --- sending pkgs from this computer --- */
@@ -1022,12 +1050,28 @@ function renderQueue() {
   $('send-go').disabled = !!sending || !ready;
   $('send-cancel').hidden = !sending;
 }
+/* api() for binary/plain bodies: the same one-time PIN re-authentication and retry. */
+function postRaw(path, opt, pinRetried) {
+  opt.cache = 'no-store';
+  opt.headers = opt.headers || {};
+  opt.headers['X-Lodestar'] = '1';
+  return fetch(path, opt).then(function (r) {
+    if (r.status !== 401 || pinRetried)
+      return r;
+    /* Read a copy so the caller can still consume the response on failure. */
+    return r.clone().json().then(function (j) {
+      if (!j || j.error !== 'pin_required')
+        return r;
+      return pinSession().then(function (ok) { return ok ? postRaw(path, opt, true) : r; });
+    }, function () { return r; });
+  });
+}
 function checkFile(it) {
   it.state = 'checking';
   renderQueue();
   var head = it.file.slice(0, Math.min(it.file.size, 4194304));
-  return fetch('/api/check?size=' + it.file.size, {method: 'POST', cache: 'no-store', body: head,
-      headers: {'X-Lodestar': '1', 'Content-Type': 'application/octet-stream'}})
+  return postRaw('/api/check?size=' + it.file.size, {method: 'POST', body: head,
+      headers: {'Content-Type': 'application/octet-stream'}})
     .then(function (r) { return r.json(); })
     .then(function (j) { it.check = j; if (j.dests) fillDests(j.dests); it.state = 'checked'; })
     .catch(function (e) { it.check = {ok: false, problem: t('could not be checked: {0}', e.message)}; it.state = 'checked'; })
@@ -1049,8 +1093,21 @@ function sendNext() {
     if (!it || (sendOrder[q.check.kind] || 0) < (sendOrder[it.check.kind] || 0)) it = q;
   });
   if (!it) { sending = null; renderQueue(); load(); return; }
+  sendFile(it, false);
+}
+function sendFile(it, pinRetried) {
   var x = new XMLHttpRequest();
-  sending = x;
+  function cancelled() {
+    it.state = 'failed';
+    it.error = t('cancelled');
+    sending = null;
+    renderQueue();
+  }
+  function cancel() {
+    if (x.readyState === 4) cancelled();
+    else x.abort();
+  }
+  sending = cancel;
   it.state = 'sending';
   it.sent = 0;
   x.open('POST', '/api/upload?dest=' + encodeURIComponent($('dest').value) + '&name=' + encodeURIComponent(it.file.name) +
@@ -1058,20 +1115,37 @@ function sendNext() {
   x.setRequestHeader('X-Lodestar', '1');
   x.setRequestHeader('Content-Type', 'application/octet-stream');
   x.upload.onprogress = function (e) { it.sent = e.loaded; renderQueue(); };
-  function failed(msg) {
+  function markFailed(msg) {
     it.state = 'failed';
+    it.error = msg;
+    renderQueue();
+    sendNext();
+  }
+  function failed(msg) {
     /* the console says why it stopped (a check that failed midway, a full drive...) */
-    api('/api/uploads').then(function (s) { it.error = s.state === 'failed' && s.message ? s.message : msg; })
-      .catch(function () { it.error = msg; }).then(function () { renderQueue(); sendNext(); });
+    api('/api/uploads').then(function (s) {
+      if (sending === cancel) markFailed(s.state === 'failed' && s.message ? s.message : msg);
+    }, function () {
+      if (sending === cancel) markFailed(msg);
+    });
   }
   x.onload = function () {
     var j = {};
     try { j = JSON.parse(x.responseText); } catch (e) { /* not JSON */ }
-    if (x.status === 200 && j.ok) { it.state = 'sent'; toast(j.message); renderQueue(); sendNext(); }
-    else failed(j.error || ('HTTP ' + x.status));
+    if (x.status === 401 && j && j.error === 'pin_required') {
+      if (pinRetried) markFailed(j.error);
+      else pinSession().then(function (ok) {
+        if (sending !== cancel) return;
+        if (ok) sendFile(it, true);
+        else markFailed(j.error);
+      });
+      return;
+    }
+    if (x.status === 200 && j && j.ok) { it.state = 'sent'; toast(j.message); renderQueue(); sendNext(); }
+    else failed((j && j.error) || ('HTTP ' + x.status));
   };
   x.onerror = function () { failed(t('the connection to the console was lost')); };
-  x.onabort = function () { it.state = 'failed'; it.error = t('cancelled'); sending = null; renderQueue(); };
+  x.onabort = cancelled;
   renderQueue();
   x.send(it.file);
 }
@@ -1091,13 +1165,14 @@ $('queue').onclick = function (e) {
   if (a && !sending) checkFile(queue[+a.getAttribute('data-again')]);
 };
 $('send-go').onclick = function () { if (!sending) sendNext(); };
-$('send-cancel').onclick = function () { if (sending && confirm(t('Cancel the transfer in progress?'))) sending.abort(); };
+$('send-cancel').onclick = function () { if (sending && confirm(t('Cancel the transfer in progress?'))) sending(); };
 $('send-close').onclick = function () { $('senddlg').close(); };
 window.addEventListener('beforeunload', function (e) { if (sending) { e.preventDefault(); e.returnValue = ''; } });
 
 $('stop').onclick = function () {
   if (!confirm(t('Stop Lodestar? The games stay unavailable until it is loaded again.'))) return;
-  api('/api/stop', 'POST').then(function (j) { toast(j.message); });
+  api('/api/stop', 'POST').then(function (j) { toast(j.message); })
+    .catch(function (err) { toast(t('Error: {0}', err.message)); });
 };
 checkPinConfig();
 load();
@@ -1140,9 +1215,9 @@ function loadDests() {
 /* --- downloads from links --- */
 var links = {}, linksBusyBefore = false;
 function linkAct(action, query, body, password) {
-  var h = {'X-Lodestar': '1', 'Content-Type': 'text/plain; charset=utf-8'};
+  var h = {'Content-Type': 'text/plain; charset=utf-8'};
   if (password) h['X-Lodestar-Password'] = encodeURIComponent(password);
-  return fetch('/api/links/' + action + (query ? '?' + query : ''), {method: 'POST', cache: 'no-store', body: body || '', headers: h})
+  return postRaw('/api/links/' + action + (query ? '?' + query : ''), {method: 'POST', body: body || '', headers: h})
     .then(function (r) { return r.json(); })
     .then(function (j) { toast(j.message || j.error); setTimeout(loadLinks, 500); return j; })
     .catch(function (err) { toast(t('Error: {0}', err.message)); });

@@ -16,6 +16,8 @@
 #include "web.h"
 
 static int g_failed, g_checks;
+static long g_pin_test_now;
+static long pin_test_now(void) { return g_pin_test_now; }
 
 #define CHECK(cond)                                                                                                    \
     do {                                                                                                               \
@@ -384,6 +386,54 @@ int main(void) {
     CHECK(status(r, "200") && !strcmp(g_stub_call, "config"));
     r = postw("/api/pin", "pin=123456");
     CHECK(status(r, "200") && strstr(r, "\"pin_required\":false") && !strstr(r, "Set-Cookie:"));
+
+    printf("PIN guessing throttle (PANEL-16)\n");
+    g_pin_test_now = 1000;
+    panel_pin_test_clock(pin_test_now);
+    panel_pin_configure(1, "123456");
+    for (int i = 0; i < PANEL_PIN_FAIL_LIMIT - 1; i++) {
+        r = postw("/api/pin", "pin=000000");
+        CHECK(status(r, "401"));
+    }
+    r = postw("/api/pin", "pin=123456");
+    CHECK(status(r, "200")); /* a correct PIN inside budget clears the preceding failures */
+    g_pin_test_now += 1;
+    for (int i = 0; i < PANEL_PIN_FAIL_LIMIT; i++) {
+        r = postw("/api/pin", "pin=000000");
+        CHECK(status(r, "401"));
+        if (i == 0)
+            g_pin_test_now += PANEL_PIN_FAIL_WINDOW - 1;
+    }
+    r = postw("/api/pin", "pin=123456");
+    CHECK(status(r, "401")); /* the budget is gone: even the correct PIN fails inside the window */
+    char threq[1024];
+    snprintf(threq, sizeof(threq), "POST /api/config HTTP/1.1\r\nX-Lodestar: 1\r\nX-Lodestar-PIN: 123456\r\nContent-Length: 7\r\n\r\nbatch=1");
+    r = ask(threq);
+    CHECK(status(r, "401")); /* the shared counter throttles write authentication too */
+    g_pin_test_now += 1;
+    r = postw("/api/pin", "pin=123456");
+    CHECK(status(r, "200") && strstr(r, "Set-Cookie: lodestar_session=")); /* the window ended */
+    const char *tcv = strstr(r, "Set-Cookie: ");
+    char tcookie[128] = "";
+    if (tcv) {
+        tcv += strlen("Set-Cookie: ");
+        size_t cl = strcspn(tcv, ";\r\n");
+        if (cl >= sizeof(tcookie)) cl = sizeof(tcookie) - 1;
+        memcpy(tcookie, tcv, cl);
+        tcookie[cl] = 0;
+    }
+    for (int i = 0; i < PANEL_PIN_FAIL_LIMIT; i++) {
+        r = postw("/api/pin", "pin=000000");
+        CHECK(status(r, "401"));
+    }
+    snprintf(threq, sizeof(threq), "POST /api/config HTTP/1.1\r\nX-Lodestar: 1\r\nCookie: %s\r\nContent-Length: 7\r\n\r\nbatch=1", tcookie);
+    r = ask(threq);
+    CHECK(status(r, "200")); /* session cookies are not throttled */
+    panel_pin_configure(1, "123456"); /* reconfiguring resets the counter */
+    r = postw("/api/pin", "pin=123456");
+    CHECK(status(r, "200"));
+    panel_pin_test_clock(NULL);
+    panel_pin_configure(0, NULL);
 
     printf("sending pkgs\n");
     /* writing files needs the panel's header (no other site can send it) */

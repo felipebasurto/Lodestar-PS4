@@ -32,6 +32,7 @@ function reply(url) {
   if (url === '/api/links') return LINKS;
   if (url === '/api/dests') return DESTS;
   if (url === '/api/storage') return STORAGE;
+  if (url.startsWith('/api/check?')) return { ok: true, kind: 'game', dests: DESTS.dests };
   return url.indexOf('/api/log') === 0 ? { log: 'a\nb' } : url.indexOf('/api/config') === 0 ? CFG :
     url.indexOf('/api/games') === 0 ? { version: GAMES_VERSION, lang: REPLY_LANG, db_corrupt: DB_CORRUPT,
       db_corrupt_reason: DB_CORRUPT_REASON, coexist: COEXIST, games: GAMES, drives: DRIVES,
@@ -39,6 +40,9 @@ function reply(url) {
 }
 const tick = () => new Promise(r => setTimeout(r, 30));
 const ok = (c, m) => { console.log((c ? 'ok   ' : 'FAIL ') + m); if (!c) process.exitCode = 1; };
+function jsonResponse(status, payload) {
+  return Response.json(payload, { status });
+}
 function page(file, opts) {
   const reqs = [], vc = new VirtualConsole(), nav = [];
   vc.on('jsdomError', e => { if (/navigation/i.test(e.message)) nav.push(e.message); else console.log('jsdomError', e.message); });
@@ -57,29 +61,39 @@ function page(file, opts) {
         w.HTMLDialogElement.prototype.close = function () { this.removeAttribute('open'); };
       }
       w.fetch = (url, o) => {
-        reqs.push({ url, method: (o && o.method) || 'GET', body: o && o.body, headers: (o && o.headers) || {} });
+        const method = (o && o.method) || 'GET';
+        reqs.push({ url, method, body: o && o.body, headers: (o && o.headers) || {} });
         if (url === '/api/pin') {
+          if (!CFG.pin) return Promise.resolve(jsonResponse(200, { ok: true, pin_required: false }));
           if (o && o.body === 'pin=123456') PIN_SESSION = true;
           const pass = PIN_SESSION;
-          return Promise.resolve({ ok: pass, json: () => Promise.resolve(pass ? { ok: true, pin_required: true } : { ok: false, error: 'pin_required' }) });
+          return Promise.resolve(jsonResponse(pass ? 200 : 401,
+            pass ? { ok: true, pin_required: true } : { ok: false, error: 'pin_required' }));
         }
-        return Promise.resolve({ ok: true, json: () => Promise.resolve(reply(url)) });
+        if (CFG.pin && method === 'POST' && (!PIN_SESSION || url === opts.refuseWrite))
+          return Promise.resolve(jsonResponse(401, { ok: false, error: 'pin_required' }));
+        return Promise.resolve(jsonResponse(200, reply(url)));
       };
       w.XMLHttpRequest = function () {
-        const x = this; x.readyState = 0;
+        const x = this; x.readyState = 0; x.upload = {};
         x.open = (m, u) => { x.m = m; x.u = u; };
         x.setRequestHeader = () => {};
         x.send = b => {
           reqs.push({ url: x.u, method: x.m, body: b });
-          setTimeout(() => {
+          queueMicrotask(() => {
             let pass = true, payload = reply(x.u);
             if (x.u === '/api/pin') {
               if (b === 'pin=123456') PIN_SESSION = true;
-              pass = PIN_SESSION;
-              payload = pass ? { ok: true, pin_required: true } : { ok: false, error: 'pin_required' };
+              pass = !CFG.pin || PIN_SESSION;
+              payload = pass ? { ok: true, pin_required: CFG.pin } : { ok: false, error: 'pin_required' };
+            } else if (CFG.pin && x.m === 'POST' && (!PIN_SESSION || x.u === opts.refuseWrite)) {
+              pass = false;
+              payload = { ok: false, error: 'pin_required' };
             }
-            x.readyState = 4; x.status = pass ? 200 : 401; x.responseText = JSON.stringify(payload); x.onreadystatechange();
-          }, 1);
+            x.readyState = 4; x.status = pass ? 200 : 401; x.responseText = JSON.stringify(payload);
+            if (x.onreadystatechange) x.onreadystatechange();
+            if (x.onload) x.onload();
+          });
         };
       };
     } });
@@ -640,6 +654,85 @@ function tKeys(file) {
   await tick(); await tick();
   ok(w.__promptCount === 0 && !reqs.some(r => r.url === '/api/pin' && r.body === 'pin=123456'),
     'legacy panel reuses the valid PIN session instead of asking again');
+
+  /* PANEL-16: wait until the mock API and the resulting UI updates have settled. */
+  const settleApi = () => new Promise(setImmediate);
+  for (const [file, msgId] of [['index.html', 'toast'], ['legacy.html', 'msg']]) {
+    for (const scenario of ['accept', 'cancel', 'refuse twice']) {
+      PIN_SESSION = true;
+      p = page(file, { dialog: true, refuseWrite: scenario === 'refuse twice' ? '/api/rescan' : null });
+      ({ w, d, reqs } = p);
+      w.__prompt = scenario === 'cancel' ? null : '123456';
+      await settleApi();
+      PIN_SESSION = false; // a restart invalidates the cookie
+      reqs.length = 0;
+      d.getElementById('rescan').click();
+      await settleApi();
+      const rescans = reqs.filter(r => r.url === '/api/rescan' && r.method === 'POST');
+      const message = d.getElementById(msgId).textContent;
+      ok(rescans.length === (scenario === 'cancel' ? 1 : 2) && w.__promptCount === 1 &&
+        message.includes(scenario === 'accept' ? 'ok /api/rescan' : 'pin_required'),
+        file + ' handles a refused write after restart (' + scenario + ')');
+      w.close();
+    }
+  }
+
+  // A raw write must return the unread 401 when authentication is cancelled.
+  PIN_SESSION = true;
+  LINKS = { configured: true, jobs: [], job: { busy: false }, result: '', ok: true };
+  p = page('index.html', { dialog: true }); ({ w, d, reqs } = p);
+  w.__prompt = '123456';
+  await settleApi();
+  PIN_SESSION = false;
+  d.getElementById('linkbtn').click(); await settleApi();
+  d.getElementById('l-text').value = 'https://example.com/retry.pkg';
+  reqs.length = 0;
+  d.getElementById('l-form').dispatchEvent(new w.Event('submit', { cancelable: true }));
+  await settleApi();
+  ok(reqs.filter(r => r.url.indexOf('/api/links/add') === 0 && r.method === 'POST').length === 2 && w.__promptCount === 1,
+    'modern link import re-authenticates a refused raw write and retries it once');
+
+  PIN_SESSION = false;
+  w.__prompt = null;
+  reqs.length = 0;
+  d.getElementById('l-text').value = 'https://example.com/cancel.pkg';
+  d.getElementById('l-form').dispatchEvent(new w.Event('submit', { cancelable: true }));
+  await settleApi();
+  ok(reqs.filter(r => r.url.indexOf('/api/links/add') === 0 && r.method === 'POST').length === 1 &&
+    d.getElementById('toast').textContent === 'pin_required',
+    'modern link import can read the original refusal after cancelling PIN entry');
+  w.close();
+
+  for (const probe of ['accept', 'network error', 'cancel transfer']) {
+    PIN_SESSION = true;
+    p = page('index.html', { dialog: true }); ({ w, d, reqs } = p);
+    w.__prompt = '123456';
+    await settleApi();
+    d.getElementById('sendbtn').click();
+    const file = new w.File(['pkg'], 'game.pkg');
+    const drop = new w.Event('drop', { cancelable: true });
+    drop.dataTransfer = { files: [file] };
+    d.getElementById('drop').dispatchEvent(drop);
+    await settleApi();
+    const fetch = w.fetch;
+    w.fetch = (url, options) => {
+      if (url === '/api/pin' && !options.body) {
+        if (probe === 'network error') return Promise.reject(new Error('offline'));
+        if (probe === 'cancel transfer') d.getElementById('send-cancel').click();
+      }
+      return fetch(url, options);
+    };
+    PIN_SESSION = false;
+    d.getElementById('send-go').click();
+    await settleApi();
+    const uploads = reqs.filter(r => r.url.startsWith('/api/upload?'));
+    const message = d.getElementById('queue').textContent;
+    const expected = { accept: 'Sent', 'network error': 'pin_required', 'cancel transfer': 'cancelled' };
+    ok(uploads.length === (probe === 'accept' ? 2 : 1) && uploads.every(r => r.body === file) &&
+      message.includes(expected[probe]) && d.getElementById('send-cancel').hidden,
+      'modern upload handles a refused write after restart (' + probe + ')');
+    w.close();
+  }
   CFG.pin = false;
   PIN_SESSION = false;
 
