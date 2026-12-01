@@ -2,25 +2,79 @@
 
 Lodestar (PS4Mount PS4 before 2.0.0) began as a PS4-only port of [PS4Mount](https://github.com/gasb07/ps4mount) by gasb07 (PS5); its versions start again at 0.1.0. The history of the original is in its project and in this repository's git history.
 
-## Unreleased
+## 3.1.0
+
+**The first stable release with the new Lodestar identity and the native PS4 app.**
+
+1. Load `lodestar-ps4.bin` with GoldHEN (use the `.elf` if your loader takes ELF files).
+2. Install `lodestar-panel.pkg` with GoldHEN's Package Installer. If you already have the Lodestar app, install it anyway: Lodestar only installs it by itself when it is missing.
+3. Open **Lodestar** on the PS4, or the address in the startup notification, choose your settings and save. Nothing is added until you save. [User guide](https://github.com/felipebasurto/Lodestar-PS4/blob/v3.1.0/docs/guide.md).
+
+> **Coming from 3.0.0 or earlier:** first turn off **Start with GoldHEN** in the old version and restart the console. The USB folder is now `Lodestar` (it was `PS4Mount`), the panel is on port **8780**, the app is a new tile (`LODS00001`) and settings are not carried over. Packages already organized in `<USB>/ps4/<ID>/` are still found.
+
+> **Before you delete anything:** deleting a Lodestar game from the console's own delete screens removes **its whole `ps4/<ID>/` folder** from the drive, with its update and add-ons. To only hide it, use **Remove from library**.
+
+**New since 3.0.0**
+
+- A native PS4 app to browse the library, send and import packages and change settings with the controller.
+- A new look and a one-column library in the app, the web panel and the browser extension.
+- Safer first start, database-corruption guards, and game mounts that stay off while a delete is pending or console events cannot be read.
+- Stricter checks on packages, downloads, uploads and restores, and retries for restores left halfway.
+- A USB drive is scanned as soon as it is plugged in, and license-only add-ons are installed.
+
+**Changes since 3.1.0-rc.7**
 
 - Add-ons the system installs, and "Send and install", work on consoles that refuse the user service to the payload's process: **open the Lodestar app on the console** and it tells Lodestar who is signed in. Needs the panel app of this build (02.03).
-- A game whose add-on is waiting for a user is no longer added again on every scan (an endless loop in rc.7).
+- A game whose add-on is waiting for a user is no longer added again on every scan (an endless loop in 3.1.0-rc.7).
 - Installing an add-on no longer makes its game be added a second time, nor asks for another restart.
 - Far fewer console popups: one when Lodestar is ready and one with the outcome when games are added. The rest is in the panel and the log.
 - License-only add-ons (season passes, unlocks) that the console had installed are no longer reported as failed: Lodestar now checks the license the system writes, not a copy that never appears. The refused list is now `dlc-refused.txt`, so the ones rc.7 gave up on are tried again. Installed does not promise that a game unlocks anything with that license.
 - Opening the delete screen while Lodestar is in the middle of a scan now stops the next mount or registration step: pending console events are read first. A step stopped this way is not reported as a failure.
 - If console events cannot be read, Lodestar says that no games are mounted and what to do.
 
+**Known limits**
+
+- This version has only been run on a PS4 with firmware 14.00. The last delete-protection change (stopping a mount while console events are still unread) is covered by automated tests, not yet by a console run.
+- A "Game mounts paused" notification can show when Lodestar loads. It clears by itself when you move to another screen.
+- In our tests with Call of Duty: Black Ops and Black Ops II, license-only add-ons installed but unlocked nothing in the game.
+- Report problems with `/data/lodestar/log.txt` in the [issues](https://github.com/felipebasurto/Lodestar-PS4/issues).
+
 **Español**
 
-- Los DLC que instala el sistema, y «Enviar e instalar», funcionan en consolas que niegan el servicio de usuarios al proceso del payload: **abre la app Lodestar en la consola** y ella le dice a Lodestar quién ha iniciado sesión. Necesita la app del panel de esta compilación (02.03).
-- Un juego con un DLC esperando usuario ya no se vuelve a añadir en cada escaneo (bucle sin fin en rc.7).
+**Primera versión estable con la identidad propia de Lodestar y la app nativa de PS4.**
+
+1. Carga `lodestar-ps4.bin` con GoldHEN (usa el `.elf` si tu cargador trabaja con ELF).
+2. Instala `lodestar-panel.pkg` con el instalador de paquetes de GoldHEN. Si ya tienes la app Lodestar, instálalo igualmente: Lodestar solo la instala por su cuenta cuando falta.
+3. Abre **Lodestar** en la PS4, o la dirección del aviso de arranque, elige los ajustes y guarda. No se añade nada hasta que guardes. [Guía de uso](https://github.com/felipebasurto/Lodestar-PS4/blob/v3.1.0/docs/guia.md).
+
+> **Si vienes de la 3.0.0 o anterior:** antes desactiva **Arrancar con GoldHEN** en la versión anterior y reinicia la consola. La carpeta del USB es `Lodestar` (antes `PS4Mount`), el panel está en el puerto **8780**, la app es un icono nuevo (`LODS00001`) y los ajustes no se traspasan. Los pkgs ya organizados en `<USB>/ps4/<ID>/` se siguen encontrando.
+
+> **Antes de borrar nada:** borrar un juego de Lodestar desde las pantallas de borrado de la consola elimina **su carpeta `ps4/<ID>/` entera** del disco, con la actualización y los DLC. Si solo quieres que deje de verse, usa **Quitar de la biblioteca**.
+
+**Nuevo desde la 3.0.0**
+
+- App nativa de PS4 para recorrer la biblioteca, enviar e importar paquetes y cambiar ajustes con el mando.
+- Aspecto nuevo y biblioteca en una columna en la app, el panel web y la extensión del navegador.
+- Primer arranque más seguro, protección ante bases de datos dañadas y montajes en pausa mientras hay un borrado pendiente o no se pueden leer los eventos de la consola.
+- Comprobaciones más estrictas de paquetes, descargas, subidas y restauraciones, y reintento de las restauraciones que quedan a medias.
+- Un USB se escanea en cuanto se conecta, y los DLC de solo licencia se instalan.
+
+**Cambios desde la 3.1.0-rc.7**
+
+- Los DLC que instala el sistema, y «Enviar e instalar», funcionan en consolas que niegan el servicio de usuarios al proceso del payload: **abre la app Lodestar en la consola** y ella le dice a Lodestar quién ha iniciado sesión. Necesita la app del panel de esta versión (02.03).
+- Un juego con un DLC esperando usuario ya no se vuelve a añadir en cada escaneo (bucle sin fin en 3.1.0-rc.7).
 - Instalar un DLC ya no hace que su juego se añada otra vez ni que se pida un segundo reinicio.
 - Muchas menos notificaciones en la consola: una al estar listo y otra con el resultado al añadir juegos. El resto está en el panel y en el registro.
-- Los DLC de solo licencia (pases de temporada, desbloqueos) que la consola ya había instalado dejan de darse por fallidos: Lodestar comprueba ahora la licencia que escribe el sistema, no una copia que nunca aparece. La lista de DLC rechazados pasa a ser `dlc-refused.txt`, así que los que rc.7 dio por perdidos se prueban otra vez. Que queden instalados no garantiza que el juego desbloquee algo con esa licencia.
+- Los DLC de solo licencia (pases de temporada, desbloqueos) que la consola ya había instalado dejan de darse por fallidos: Lodestar comprueba ahora la licencia que escribe el sistema, no una copia que nunca aparece. La lista de DLC rechazados pasa a ser `dlc-refused.txt`, así que los que la 3.1.0-rc.7 dio por perdidos se prueban otra vez. Que queden instalados no garantiza que el juego desbloquee algo con esa licencia.
 - Abrir la pantalla de borrado mientras Lodestar está a mitad de una búsqueda detiene ya el siguiente montaje o paso de registro: antes se leen los eventos pendientes de la consola. Un paso detenido así no se cuenta como fallo.
 - Si no se pueden leer los eventos de la consola, Lodestar avisa de que no se monta ningún juego y de qué hacer.
+
+**Límites conocidos**
+
+- Esta versión solo se ha ejecutado en una PS4 con firmware 14.00. El último cambio de la protección de borrado (parar un montaje cuando quedan eventos sin leer) está cubierto por pruebas automáticas, todavía no por una prueba en consola.
+- Al cargar Lodestar puede salir «Montaje de juegos en pausa». Se quita solo al cambiar de pantalla.
+- En nuestras pruebas con Call of Duty: Black Ops y Black Ops II, los DLC de solo licencia se instalaron pero no desbloquearon nada en el juego.
+- Cuenta los problemas en las [incidencias](https://github.com/felipebasurto/Lodestar-PS4/issues), con `/data/lodestar/log.txt`.
 
 ## 3.1.0-rc.7
 

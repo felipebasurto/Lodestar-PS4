@@ -5,11 +5,11 @@
 **Organiza y monta tus paquetes locales de PS4 desde USB o el almacenamiento de la consola.**
 **Organize and mount your local PS4 packages from USB or console storage.**
 
-**[Empezar](#uso) · [Guía completa](docs/guia.md) · [Getting started](#use) · [User guide](docs/guide.md) · [Descargas / Downloads](https://github.com/felipebasurto/Lodestar-PS4/releases/tag/v3.1.0-rc.3)**
+**[Empezar](#uso) · [Guía completa](docs/guia.md) · [Getting started](#use) · [User guide](docs/guide.md) · [Descargas / Downloads](https://github.com/felipebasurto/Lodestar-PS4/releases/tag/v3.1.0)**
 
-> [!NOTE]
-> La **3.1.0-rc.3** es una versión de prueba: sus controles nuevos aún no se han probado en una PS4 real. Si vienes de la rc.2, lee antes las [notas de la versión](https://github.com/felipebasurto/Lodestar-PS4/releases/tag/v3.1.0-rc.3): cambian la carpeta del USB y el puerto del panel.
-> **3.1.0-rc.3** is a test release: its new controls have not been tried on a real PS4 yet. Coming from rc.2, read the [release notes](https://github.com/felipebasurto/Lodestar-PS4/releases/tag/v3.1.0-rc.3) first: the USB folder and the panel port change.
+> [!IMPORTANT]
+> **¿Vienes de la 3.0.0 o anterior?** Lee antes las [notas de la 3.1.0](https://github.com/felipebasurto/Lodestar-PS4/releases/tag/v3.1.0): cambian la carpeta del USB, el puerto del panel y la app.
+> **Coming from 3.0.0 or earlier?** Read the [3.1.0 release notes](https://github.com/felipebasurto/Lodestar-PS4/releases/tag/v3.1.0) first: the USB folder, the panel port and the app change.
 
 Lodestar es un proyecto independiente para PS4, publicado como [felipebasurto/Lodestar-PS4](https://github.com/felipebasurto/Lodestar-PS4).
 Lodestar is an independent PS4 project, published as [felipebasurto/Lodestar-PS4](https://github.com/felipebasurto/Lodestar-PS4).
@@ -32,10 +32,10 @@ Lodestar está centrado deliberadamente en discos duros USB y almacenamiento loc
 
 El panel web y la app de PS4 enseñan la biblioteca como una columna de juegos, en la que la fila elegida crece. La ficha de un juego se abre solo cuando la pides, sin ocupar permanentemente media pantalla con un panel de detalles.
 
-El payload se ha probado en **13.52** y **14.00** con GoldHEN. El panel y las notificaciones están en **español e inglés**: salen en el idioma de la consola (inglés si no es ninguno de los dos), y se puede cambiar en **Ajustes → Idioma**.
+El payload se ha probado en **13.52** y **14.00** con GoldHEN (la 3.1.0, en **14.00**). El panel y las notificaciones están en **español e inglés**: salen en el idioma de la consola (inglés si no es ninguno de los dos), y se puede cambiar en **Ajustes → Idioma**.
 
 > [!WARNING]
-> **Versión beta.** Haz una copia de seguridad de tus partidas guardadas antes de usarlo, y [cuenta cualquier problema](#problemas-frecuentes) con el log.
+> Haz una copia de seguridad de tus partidas guardadas antes de usarlo, y [cuenta cualquier problema](#problemas-frecuentes) con el log.
 
 > [!NOTE]
 > **Convivencia con PS4Mount.** Lodestar usa identidad propia: `/data/lodestar/` (ajustes, log y estado), la carpeta `Lodestar` de los USB, `/data/Lodestar` en la memoria interna, el panel en el puerto 8780 y la app `LODS00001`. No migra ni borra `/data/ps4mount`, `/system_data/ps4mount`, la carpeta `PS4Mount` ni la app `PSMT00001`. Los dos gestores no deben ejecutarse a la vez porque ambos controlan montajes globales de la consola: detén PS4Mount antes de cargar Lodestar. Los pkgs ya organizados en `<USB>/ps4/<TID>` siguen siendo biblioteca reutilizable; Lodestar reconstruye sus propios registros. La cabecera canónica del protocolo es `X-Lodestar`; `X-PS4Mount` solo se acepta como alias para clientes antiguos.
@@ -53,8 +53,6 @@ El payload se ha probado en **13.52** y **14.00** con GoldHEN. El panel y las no
 | **DLC externos** (`dlc_mode=external`, por defecto) | <img src="docs/icons/ok.svg" width="14" height="14" alt=""> Probado con los DLC de Modern Warfare 3 y Black Ops 6: el paquete se monta desde su unidad y los metadatos se guardan en la consola. Otros juegos, sin probar |
 | DLC **instalados** (`dlc_mode=internal`) | <img src="docs/icons/ok.svg" width="14" height="14" alt=""> Probado: se instalan con el instalador del sistema y ocupan memoria interna. Los de más de 256 MB también, salvo que desmarques **Instalar también los DLC grandes** (marcado por defecto); sin esa opción no se usan |
 | DLC **apagados** (`dlc_mode=off`) | <img src="docs/icons/no.svg" width="14" height="14" alt=""> No se usan |
-
-Para instalar un DLC hace falta saber qué usuario hay en la consola. Si Lodestar avisa de que hay DLC sin instalar, **abre la app Lodestar** en la consola: se instalan solos.
 | **Enviar paquetes desde el PC** por la red local, con comprobación previa | <img src="docs/icons/ok.svg" width="14" height="14" alt=""> Probado (unos 16 MB/s por cable) |
 | **Importar desde URL**: un pkg, un ZIP o un RAR (también en partes y con contraseña) | <img src="docs/icons/ok.svg" width="14" height="14" alt=""> Probado en la consola |
 | **Extensión del navegador**: las transferencias de pkg, ZIP y RAR van a la consola | <img src="docs/icons/ok.svg" width="14" height="14" alt=""> Probado en Brave; Firefox sin probar |
@@ -66,6 +64,8 @@ Para instalar un DLC hace falta saber qué usuario hay en la consola. Si Lodesta
 | **ROM de emuladores** sin copiarlas a la consola | <img src="docs/icons/warn.svg" width="14" height="14" alt=""> Pendiente de verificar en consola |
 | Paquetes comerciales de PlayStation Store | <img src="docs/icons/no.svg" width="14" height="14" alt=""> No |
 | Google Drive, NAS, SMB, NFS o FUSE | <img src="docs/icons/no.svg" width="14" height="14" alt=""> Eliminado deliberadamente |
+
+Para instalar un DLC hace falta saber qué usuario hay en la consola. Si Lodestar avisa de que hay DLC sin instalar, **abre la app Lodestar** en la consola: se instalan solos.
 
 ## Requisitos
 
@@ -80,8 +80,8 @@ La explicación completa, con capturas de cada pantalla, está en la **[guía de
 
 ### Primera vez
 
-1. **Descarga** [`lodestar-ps4.bin`](https://github.com/felipebasurto/Lodestar-PS4/releases/download/v3.1.0-rc.3/lodestar-ps4.bin) y cópialo en **`/data/payloads/`** de la consola.
-2. **Carga Lodestar.** Aparece una notificación con `Lodestar <versión> en marcha` y la dirección del panel. Hay que repetirlo **después de cada arranque**, salvo que actives **Arrancar con GoldHEN**.
+1. **Descarga** [`lodestar-ps4.bin`](https://github.com/felipebasurto/Lodestar-PS4/releases/download/v3.1.0/lodestar-ps4.bin) y cópialo en **`/data/payloads/`** de la consola.
+2. **Carga Lodestar.** Aparece una notificación con `Lodestar <versión> listo` y la dirección del panel. Hay que repetirlo **después de cada arranque**, salvo que actives **Arrancar con GoldHEN**.
 3. **Abre la app o el panel** (`http://<IP de la PS4>:8780`), elige los ajustes y **guarda**. Hasta que guardes explícitamente, no se añade ni registra ningún juego existente.
 4. **Pon los juegos** (con su actualización y sus DLC):
    - **En un USB:** en la carpeta `Lodestar` de la unidad, y conéctalo.
@@ -95,7 +95,7 @@ La explicación completa, con capturas de cada pantalla, está en la **[guía de
 
 ### La app de PS4
 
-La app se instala sola cuando hay una release de la versión y la consola tiene internet. Si no, instala [`lodestar-panel.pkg`](https://github.com/felipebasurto/Lodestar-PS4/releases/download/v3.1.0-rc.3/lodestar-panel.pkg) con el instalador de paquetes de GoldHEN. Usa `LODS00001` y aparece como un icono separado llamado **Lodestar**; no reemplaza la app `PSMT00001` de PS4Mount. Necesita el payload cargado.
+La app se instala sola cuando hay una release de la versión y la consola tiene internet. Si no, instala [`lodestar-panel.pkg`](https://github.com/felipebasurto/Lodestar-PS4/releases/download/v3.1.0/lodestar-panel.pkg) con el instalador de paquetes de GoldHEN. Usa `LODS00001` y aparece como un icono separado llamado **Lodestar**; no reemplaza la app `PSMT00001` de PS4Mount. Necesita el payload cargado. Si ya tenías la app de una versión anterior, instala ese pkg una vez: Lodestar solo la instala por su cuenta cuando falta.
 
 ![La app de PS4](docs/app-library-es.png)
 
@@ -123,7 +123,7 @@ Para el móvil y el PC: `http://<IP de la PS4>:8780`. No tiene contraseña.
 - **La biblioteca**: un juego por fila, ordenados por título; la fila elegida crece. Al pulsar un juego se abre su ficha: versión, DLC, firmware que necesita, dónde están sus pkgs y las acciones (quitar o añadir a la biblioteca, restaurar sus archivos originales).
 - **Ajustes**: biblioteca (carpetas, organizar, memoria interna, grupos), DLC, consola (idioma, AutoRun, log del sistema), lo que Lodestar ocupa en la consola y restaurar archivos originales.
 
-En la pantalla de inicio, cada juego aparece como cualquier otro. Lodestar avisa con notificaciones al cargarse, al encontrar y añadir juegos, si falta el disco de un juego, al borrar uno y cuando hace falta reiniciar.
+En la pantalla de inicio, cada juego aparece como cualquier otro. Lodestar manda pocas notificaciones: al cargarse, con el resultado al añadir juegos y cuando algo falla o necesita que hagas algo. El resto está en el panel y en el registro.
 
 ### Por qué hay que reiniciar una vez
 
@@ -259,10 +259,10 @@ The web panel and the PS4 app show the library as one column of games, where the
 
 ![The Lodestar panel](docs/panel-main.png)
 
-The payload has been tested on firmware **13.52** and **14.00** with GoldHEN. The panel and notifications are in **Spanish and English**: they follow the console language (English when it is neither), and can be changed in **Settings → Language**.
+The payload has been tested on firmware **13.52** and **14.00** with GoldHEN (3.1.0 on **14.00**). The panel and notifications are in **Spanish and English**: they follow the console language (English when it is neither), and can be changed in **Settings → Language**.
 
 > [!WARNING]
-> **Beta software.** Back up your saved games before using it, and [report problems](#frequent-problems) with the log.
+> Back up your saved games before using it, and [report problems](#frequent-problems) with the log.
 
 > [!NOTE]
 > **Side-by-side with PS4Mount.** Lodestar has its own operational identity: `/data/lodestar/` (settings, log and state), the USB `Lodestar` folder, `/data/Lodestar` in internal storage, panel port 8780 and app title `LODS00001`. It does not migrate or delete `/data/ps4mount`, `/system_data/ps4mount`, the `PS4Mount` folder or app title `PSMT00001`. The two mount daemons must not run at once because both control console-wide mounts: stop PS4Mount before loading Lodestar. Packages already organized in `<USB>/ps4/<TID>` remain reusable library data; Lodestar rebuilds its own records. The canonical protocol header is `X-Lodestar`; `X-PS4Mount` is accepted only as a legacy alias.
@@ -278,8 +278,6 @@ The payload has been tested on firmware **13.52** and **14.00** with GoldHEN. Th
 | **External DLC** (`dlc_mode=external`, the default) | <img src="docs/icons/ok.svg" width="14" height="14" alt=""> Tested with the add-ons of Modern Warfare 3 and Black Ops 6: packages are mounted from their drive while metadata stays on the console. Other games untested |
 | **Installed DLC** (`dlc_mode=internal`) | <img src="docs/icons/ok.svg" width="14" height="14" alt=""> Tested: installed through the system installer; they use internal storage. Those over 256 MB are installed too unless you untick **Also install big add-ons** (ticked by default); without it they are not used |
 | **DLC off** (`dlc_mode=off`) | <img src="docs/icons/no.svg" width="14" height="14" alt=""> Not used |
-
-Installing an add-on needs to know which user is signed in. When Lodestar says add-ons are waiting, **open the Lodestar app** on the console: they install on their own.
 | **Sending packages from a PC** over the local network, with preflight validation | <img src="docs/icons/ok.svg" width="14" height="14" alt=""> Tested (about 16 MB/s wired) |
 | **Importing from a URL**: a pkg, ZIP or RAR (including parts and passwords) | <img src="docs/icons/ok.svg" width="14" height="14" alt=""> Tested on console |
 | **Browser extension**: pkg, ZIP and RAR transfers go to the console | <img src="docs/icons/ok.svg" width="14" height="14" alt=""> Tested in Brave; Firefox untested |
@@ -291,6 +289,8 @@ Installing an add-on needs to know which user is signed in. When Lodestar says a
 | **Emulator ROMs** without copying them to the console | <img src="docs/icons/warn.svg" width="14" height="14" alt=""> Console verification pending |
 | Commercial PlayStation Store packages | <img src="docs/icons/no.svg" width="14" height="14" alt=""> No |
 | Google Drive, NAS, SMB, NFS or FUSE | <img src="docs/icons/no.svg" width="14" height="14" alt=""> Deliberately removed |
+
+Installing an add-on needs to know which user is signed in. When Lodestar says add-ons are waiting, **open the Lodestar app** on the console: they install on their own.
 
 ## Requirements
 
@@ -305,8 +305,8 @@ The full explanation, with a screenshot of every screen, is in the **[user guide
 
 ### First time
 
-1. **Download** [`lodestar-ps4.bin`](https://github.com/felipebasurto/Lodestar-PS4/releases/download/v3.1.0-rc.3/lodestar-ps4.bin) and copy it to **`/data/payloads/`** on the console.
-2. **Load Lodestar.** A notification shows `Lodestar <version> running` and the panel address. Do it again **after every boot**, unless you turn on **Start with GoldHEN**.
+1. **Download** [`lodestar-ps4.bin`](https://github.com/felipebasurto/Lodestar-PS4/releases/download/v3.1.0/lodestar-ps4.bin) and copy it to **`/data/payloads/`** on the console.
+2. **Load Lodestar.** A notification shows `Lodestar <version> ready` and the panel address. Do it again **after every boot**, unless you turn on **Start with GoldHEN**.
 3. **Open the app or the panel** (`http://<PS4 IP>:8780`), choose the settings and **save**. No existing game is added or registered automatically until you explicitly save.
 4. **Add games** (with their update and add-ons):
    - **USB:** in the drive's `Lodestar` folder, then connect it.
@@ -320,7 +320,7 @@ The full explanation, with a screenshot of every screen, is in the **[user guide
 
 ### The PS4 app
 
-The app installs itself when there is a release for the version and the console has internet. Otherwise install [`lodestar-panel.pkg`](https://github.com/felipebasurto/Lodestar-PS4/releases/download/v3.1.0-rc.3/lodestar-panel.pkg) with GoldHEN’s Package Installer. It uses `LODS00001` and appears as a separate tile named **Lodestar**; it does not replace PS4Mount’s `PSMT00001` app. It needs the payload loaded.
+The app installs itself when there is a release for the version and the console has internet. Otherwise install [`lodestar-panel.pkg`](https://github.com/felipebasurto/Lodestar-PS4/releases/download/v3.1.0/lodestar-panel.pkg) with GoldHEN’s Package Installer. It uses `LODS00001` and appears as a separate tile named **Lodestar**; it does not replace PS4Mount’s `PSMT00001` app. It needs the payload loaded. If you already have the app from an earlier version, install that pkg once: Lodestar only installs it by itself when it is missing.
 
 ![The PS4 app](docs/app-library-en.png)
 
@@ -348,7 +348,7 @@ For phones and PCs: `http://<PS4 IP>:8780`. It has no password.
 - **The library**: one game per row, in title order; the chosen row grows. Choosing a game opens its details: version, add-ons, required firmware, where its pkgs are, and its actions (remove from or add to the library, restore its original files).
 - **Settings**: library (folders, organize, internal storage, groups), add-ons, console (language, AutoRun, system log), what Lodestar keeps on the console, and restoring original files.
 
-On the home screen each game looks like any other. Lodestar notifies when it loads, when games are found and added, when a game's drive is missing, when one is deleted, and when an action needs a restart.
+On the home screen each game looks like any other. Lodestar sends few notifications: when it loads, with the outcome when games are added, and when something fails or needs you. The rest is in the panel and the log.
 
 ### Why one restart is needed
 

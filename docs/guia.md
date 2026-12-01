@@ -2,7 +2,7 @@
 
 [English](guide.md) · [Volver al README](../README.md)
 
-Esta guía describe **Lodestar 3.1.0-rc.3**, una [versión de prueba](https://github.com/felipebasurto/Lodestar-PS4/releases/tag/v3.1.0-rc.3): los controles nuevos aún no se han probado en una PS4 real.
+Esta guía describe **[Lodestar 3.1.0](https://github.com/felipebasurto/Lodestar-PS4/releases/tag/v3.1.0)**.
 
 - [Qué es cada pieza](#qué-es-cada-pieza)
 - [Primera vez, paso a paso](#primera-vez-paso-a-paso)
