@@ -23,6 +23,7 @@ COMMON = r"""
 #include <stdio.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <time.h>
 #include <unistd.h>
 #include "bootplan.h"
 #include "restore.h"
@@ -74,6 +75,23 @@ static const char *pkg_url(const char *tid, const char *kind, const char *path, 
     (void)tid; (void)kind; (void)url; (void)n;
     return path;
 }
+static int install_retry_next(char *out, size_t n) {
+    (void)out; (void)n;
+    return 0;
+}
+static const char *install_basename(const char *path) {
+    const char *slash = strrchr(path, '/');
+    return slash ? slash + 1 : path;
+}
+static int staged_install_complete(const char *path, uint64_t copy_size) {
+    (void)path; (void)copy_size;
+    return 0;
+}
+static int install_retry_mark_path(const char *path, time_t when) {
+    (void)path; (void)when;
+    return 1;
+}
+static void install_retry_forget(const char *name) { (void)name; }
 static int install_pkg(const char *path, const char *title, uint32_t user, char *msg, size_t n) {
     assert(!strcmp(path, "pending.pkg") && !strcmp(title, "Game"));
     assert(user == (query_rc ? g_app_user : 0x1b41e6e4u));

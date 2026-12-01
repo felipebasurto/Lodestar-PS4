@@ -25,11 +25,18 @@
 #define UPLOAD_PART_NAME ".ps4mount-upload.part"
 #define PANEL_PART_NAME "lodestar-panel.part"
 #define LEGACY_PANEL_PART_NAME "ps4mount-panel.part"
+/* STORE-7: a refused copy is retried after 10 minutes the first time, then hourly, and is
+ * kept at most 6 hours from its first refusal. Its state file is Lodestar's own. */
+#define INSTALL_RETRY_STATE_NAME ".install-retry"
+#define INSTALL_RETRY_FIRST_SECONDS 600
+#define INSTALL_RETRY_LATER_SECONDS 3600
+#define INSTALL_REJECTED_EXPIRE_SECONDS (6 * 3600)
 
 typedef enum {
     STAGE_KEEP = 0,       /* leave it: not ours, or too young */
     STAGE_DELETE_PART,    /* an unfinished transfer nobody is writing */
     STAGE_DELETE_ABANDONED, /* a whole pkg the system never installed */
+    STAGE_DELETE_REJECTED,  /* a refused copy whose bounded retry time is over */
     STAGE_VERIFY,         /* old enough: delete only if the system has the whole app */
 } stage_action_t;
 
@@ -72,14 +79,23 @@ static inline int stage_installed_ok(int tid_valid, int target_unmounted, int db
 }
 
 /* name: the file's name in INSTALL_DIR; age: seconds since it was last written;
- * receiving: 1 while a pkg is being received from the panel. */
-static inline stage_action_t stage_action(const char *name, long age, int receiving) {
+ * receiving: 1 while a pkg is being received from the panel; rejected: 1 when the copy is
+ * waiting for an installer retry; rejected_age: seconds since its first refusal. */
+static inline stage_action_t stage_action(const char *name, long age, int receiving, int rejected, long rejected_age) {
     size_t l = strlen(name);
     if (!strcmp(name, UPLOAD_PART_NAME) || !strcmp(name, PANEL_PART_NAME) || !strcmp(name, LEGACY_PANEL_PART_NAME))
         return !receiving && age >= INSTALL_PART_STALE_SECONDS ? STAGE_DELETE_PART : STAGE_KEEP;
     if (l < 5 || strcmp(name + l - 4, ".pkg"))
         return STAGE_KEEP; /* anything else is not ours to delete */
+    if (rejected)
+        return rejected_age >= INSTALL_REJECTED_EXPIRE_SECONDS ? STAGE_DELETE_REJECTED : STAGE_KEEP;
     if (age >= INSTALL_ABANDON_SECONDS)
         return STAGE_DELETE_ABANDONED;
     return age >= INSTALL_KEEP_SECONDS ? STAGE_VERIFY : STAGE_KEEP;
+}
+
+/* STORE-7: the wait after the refusal count already recorded. The first retry is soon
+ * enough for a busy service; later retries are sparse because the copy may be large. */
+static inline long stage_retry_interval(int rejections) {
+    return rejections <= 1 ? INSTALL_RETRY_FIRST_SECONDS : INSTALL_RETRY_LATER_SECONDS;
 }

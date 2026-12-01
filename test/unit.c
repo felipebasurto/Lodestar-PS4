@@ -19,6 +19,7 @@
 #include "crypto.h"
 #include "emu.h"
 #include "bootplan.h"
+#include "installretry.h"
 #include "lang.h"
 #include "mem.h"
 #include "pkgmake.h"
@@ -945,45 +946,100 @@ static void test_lang(void) {
     CHECK(!strcmp(lang_tag(LANG_ES), "es") && !strcmp(lang_tag(-1), "en"));
 }
 
-/* STORE-1, STORE-3, STORE-4, STORE-5 (specs/storage.md): when PS4Mount may delete its own copy of a
- * pkg sent from the panel. A wrong row here deletes a file the system still needs, or leaves
- * gigabytes on the console's drive. */
+/* STORE-1, STORE-3, STORE-4, STORE-5, STORE-7 (specs/storage.md): when PS4Mount may delete
+ * its own copy of a pkg sent from the panel. A wrong row here deletes a file the system still
+ * needs, deletes a refused copy before its retry, or leaves gigabytes on the console's drive. */
 static void test_stage(void) {
     printf("storage: when a staged copy may be deleted\n");
     static const struct {
         const char *name;
         long age;
         int receiving;
+        int rejected;
+        long rejected_age;
         stage_action_t want;
     } rows[] = {
         /* a whole pkg: left alone for 10 minutes, then deleted only if the system has the app, and
          * deleted whatever the system says once it is 3 days old */
-        {"game.pkg", 0, 0, STAGE_KEEP},
-        {"game.pkg", 599, 0, STAGE_KEEP},
-        {"game.pkg", 600, 0, STAGE_VERIFY},
-        {"game.pkg", 3 * 86400 - 1, 0, STAGE_VERIFY},
-        {"game.pkg", 3 * 86400, 0, STAGE_DELETE_ABANDONED},
-        {"game.pkg", 3 * 86400, 1, STAGE_DELETE_ABANDONED}, /* another pkg arriving does not protect it */
-        {"game.pkg", -5, 0, STAGE_KEEP},                     /* the clock went back: never deleted */
+        {"game.pkg", 0, 0, 0, 0, STAGE_KEEP},
+        {"game.pkg", 599, 0, 0, 0, STAGE_KEEP},
+        {"game.pkg", 600, 0, 0, 0, STAGE_VERIFY},
+        {"game.pkg", 3 * 86400 - 1, 0, 0, 0, STAGE_VERIFY},
+        {"game.pkg", 3 * 86400, 0, 0, 0, STAGE_DELETE_ABANDONED},
+        {"game.pkg", 3 * 86400, 1, 0, 0, STAGE_DELETE_ABANDONED}, /* another pkg arriving does not protect it */
+        {"game.pkg", -5, 0, 0, 0, STAGE_KEEP},                     /* the clock went back: never deleted */
+        /* a refused copy is kept for its bounded retries, then deleted after 6 hours */
+        {"game.pkg", 100 * 86400, 0, 1, 0, STAGE_KEEP},
+        {"game.pkg", 100 * 86400, 0, 1, 6 * 3600 - 1, STAGE_KEEP},
+        {"game.pkg", 100 * 86400, 0, 1, 6 * 3600, STAGE_DELETE_REJECTED},
+        {"game.pkg", 100 * 86400, 1, 1, 6 * 3600, STAGE_DELETE_REJECTED},
+        {"game.pkg", 100 * 86400, 0, 1, -5, STAGE_KEEP}, /* the clock went back: never deleted */
         /* the part being received: only when nothing is being received, and not at once */
-        {".ps4mount-upload.part", 7199, 0, STAGE_KEEP},
-        {".ps4mount-upload.part", 7200, 0, STAGE_DELETE_PART},
-        {".ps4mount-upload.part", 7200, 1, STAGE_KEEP},
-        {"lodestar-panel.part", 100 * 86400, 1, STAGE_KEEP},
-        {"lodestar-panel.part", 7200, 0, STAGE_DELETE_PART},
-        {"ps4mount-panel.part", 7200, 0, STAGE_DELETE_PART},
+        {".ps4mount-upload.part", 7199, 0, 0, 0, STAGE_KEEP},
+        {".ps4mount-upload.part", 7200, 0, 0, 0, STAGE_DELETE_PART},
+        {".ps4mount-upload.part", 7200, 1, 0, 0, STAGE_KEEP},
+        {"lodestar-panel.part", 100 * 86400, 1, 0, 0, STAGE_KEEP},
+        {"lodestar-panel.part", 7200, 0, 0, 0, STAGE_DELETE_PART},
+        {"ps4mount-panel.part", 7200, 0, 0, 0, STAGE_DELETE_PART},
         /* anything else in the folder is not PS4Mount's to delete */
-        {"notes.txt", 100 * 86400, 0, STAGE_KEEP},
-        {"game.pkg.bak", 100 * 86400, 0, STAGE_KEEP},
-        {"other-tool.part", 100 * 86400, 0, STAGE_KEEP},
+        {".install-retry", 100 * 86400, 0, 0, 0, STAGE_KEEP},
+        {"notes.txt", 100 * 86400, 0, 0, 0, STAGE_KEEP},
+        {"game.pkg.bak", 100 * 86400, 0, 0, 0, STAGE_KEEP},
+        {"other-tool.part", 100 * 86400, 0, 0, 0, STAGE_KEEP},
     };
     for (size_t i = 0; i < sizeof(rows) / sizeof(rows[0]); i++) {
-        stage_action_t got = stage_action(rows[i].name, rows[i].age, rows[i].receiving);
+        stage_action_t got = stage_action(rows[i].name, rows[i].age, rows[i].receiving, rows[i].rejected, rows[i].rejected_age);
         if (got != rows[i].want)
-            printf("  \"%s\" age %ld receiving %d: %d, wanted %d\n", rows[i].name, rows[i].age, rows[i].receiving, got,
-                   rows[i].want);
+            printf("  \"%s\" age %ld receiving %d rejected %d age %ld: %d, wanted %d\n", rows[i].name, rows[i].age,
+                   rows[i].receiving, rows[i].rejected, rows[i].rejected_age, got, rows[i].want);
         CHECK(got == rows[i].want);
     }
+
+    /* STORE-7: the first retry is due after 10 minutes; later refusals back off to one hour,
+     * and the 6 hour retention window stops another retry. */
+    CHECK(stage_retry_interval(1) == 600);
+    CHECK(stage_retry_interval(2) == 3600);
+    CHECK(stage_retry_interval(8) == 3600);
+    install_retries_t rs;
+    install_retries_init(&rs);
+    CHECK(install_retry_mark(&rs, "game.pkg", 1000) == 1);
+    const install_retry_t *ri = install_retry_find(&rs, "game.pkg");
+    CHECK(ri && ri->first == 1000 && ri->last == 1000 && ri->rejections == 1);
+    CHECK(!install_retry_due(ri, 1599));
+    CHECK(install_retry_due(ri, 1600));
+    CHECK(install_retry_mark(&rs, "game.pkg", 1600) == 2);
+    ri = install_retry_find(&rs, "game.pkg");
+    CHECK(ri && ri->first == 1000 && ri->last == 1600 && ri->rejections == 2);
+    CHECK(!install_retry_due(ri, 5199));
+    CHECK(install_retry_due(ri, 5200));
+    CHECK(!install_retry_due(ri, 1000 + 6 * 3600));
+    CHECK(install_retry_remove(&rs, "game.pkg"));
+    CHECK(!install_retry_find(&rs, "game.pkg"));
+
+    /* STORE-7: the durable state file round-trips its records; malformed lines and names that
+     * could leave the install folder are not retry evidence. */
+    CHECK(install_retry_mark(&rs, "game.pkg", 1000) == 1);
+    CHECK(install_retry_mark(&rs, "other game.pkg", 2000) == 1);
+    size_t cap = install_retry_format_cap();
+    char *text = malloc(cap);
+    CHECK(text != NULL);
+    int len = text ? install_retries_format(&rs, text, cap) : -1;
+    CHECK(len > 0);
+    install_retries_t rt;
+    install_retries_parse(&rt, text, (size_t)len);
+    free(text);
+    CHECK(rt.n == 2);
+    ri = install_retry_find(&rt, "game.pkg");
+    CHECK(ri && ri->first == 1000 && ri->last == 1000 && ri->rejections == 1);
+    ri = install_retry_find(&rt, "other game.pkg");
+    CHECK(ri && ri->first == 2000 && ri->rejections == 1);
+    install_retries_parse(&rt, "bad/name.pkg\t1\t1\t1\nmissing-fields\t1\t1\nneg.pkg\t-1\t1\t1\n"
+                               "out-of-order.pkg\t2000\t1000\t1\nvalid.pkg\t1000\t1600\t2\nvalid.pkg\t2000\t2000\t1\n",
+                          strlen("bad/name.pkg\t1\t1\t1\nmissing-fields\t1\t1\nneg.pkg\t-1\t1\t1\n"
+                                 "out-of-order.pkg\t2000\t1000\t1\nvalid.pkg\t1000\t1600\t2\nvalid.pkg\t2000\t2000\t1\n"));
+    CHECK(rt.n == 1);
+    ri = install_retry_find(&rt, "valid.pkg");
+    CHECK(ri && ri->first == 1000 && ri->last == 1600 && ri->rejections == 2);
 
     /* STORE-3: every piece of positive install evidence is required; removing any one keeps the copy. */
     CHECK(stage_installed_ok(1, 1, 1, 1, 1234567, 1234567));

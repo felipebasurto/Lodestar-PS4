@@ -1,0 +1,18 @@
+File: test/data/logs/install_retry.log  (3 lines)
+From 2026-12-01 12:00:00 to 2026-12-01 12:00:01
+
+== Version and console
+  [main] start test
+  1 start(s) of Lodestar in this log
+
+== Lines by module
+  [install] 2  [main] 1
+
+== What to look at
+  [WARN] Lodestar could not save the installer retry state. Retrying continues until the payload restarts; check space and permissions in /data/lodestar/install.
+        1 time(s); first line: [install] /data/lodestar/install/.install-retry: could not save the retry state: No space left on device
+
+== Temporary files Lodestar deleted from internal storage
+  None.
+
+Result: 0 known error(s) and 1 warning(s). Read them above.

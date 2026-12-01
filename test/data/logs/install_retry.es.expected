@@ -1,0 +1,18 @@
+Archivo: test/data/logs/install_retry.log  (3 líneas)
+Desde 2026-12-01 12:00:00 hasta 2026-12-01 12:00:01
+
+== Versión y consola
+  [main] start test
+  1 arranque(s) de Lodestar en este log
+
+== Líneas por módulo
+  [install] 2  [main] 1
+
+== Qué hay que mirar
+  [WARN] Lodestar no pudo guardar el estado de los reintentos de instalación. El reintento sigue mientras el payload no se reinicie; revisa espacio y permisos en /data/lodestar/install.
+        1 vez/veces; primera línea: [install] /data/lodestar/install/.install-retry: could not save the retry state: No space left on device
+
+== Archivos temporales que Lodestar borró de la memoria interna
+  Ninguno.
+
+Resultado: 0 error(es) y 1 aviso(s) conocidos. Léelos arriba.

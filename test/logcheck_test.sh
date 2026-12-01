@@ -38,6 +38,8 @@ check db_corrupt en 1
 check db_corrupt es 1
 check no_user en 0
 check no_user es 0
+check install_retry en 0
+check install_retry es 0
 # the log read from the standard input (curl .../api/log | ...) gives the same report
 got=$(python3 -I tools/logcheck.py --lang en - < test/data/logs/healthy.log | sed 's/^File: .*$//')
 want=$(sed 's/^File: .*$//' test/data/logs/healthy.en.expected)

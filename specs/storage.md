@@ -47,7 +47,8 @@ Check: test (keep bar 2: data deletion; positive evidence). Test: `test/unit.c` 
 Source: staged-install verification audit 2026-11-25.
 
 ### STORE-4: a pkg the system never installed is deleted after 3 days
-Whatever else is true. A paused install of a big game can wait days; 3 days is the limit.
+Whatever else is true, unless the shorter rejected-copy limit in STORE-7 applies. A paused install of a
+big game can wait days; 3 days is the limit.
 Check: test (keep bar 2). Test: `test/unit.c` › `test_stage`. Source: user (2026-11-24), value chosen in this PR.
 
 ### STORE-5: an unfinished transfer is deleted after 2 hours, and never while one runs
@@ -55,13 +56,19 @@ Check: test (keep bar 2). Test: `test/unit.c` › `test_stage`. Source: user (20
 Check: test (keep bar 2). Test: `test/unit.c` › `test_stage`. Source: user (2026-11-24), value chosen in this PR.
 
 ### STORE-6: anything else in the install folder is left alone
-Keep any file other than a staged `*.pkg` or one of the temporary names in STORE-5.
+Keep any file other than a staged `*.pkg` or one of the temporary names in STORE-5. The retry state
+file in STORE-7 is one of these files Lodestar keeps while it is needed.
 Check: test (keep bar 2). Test: `test/unit.c` › `test_stage`. Source: AI-WORKFLOW.md rule 2.
 
-### STORE-7: a pkg the system's installer refuses is deleted at once
-The copy is PS4Mount's (the user still has the original); leaving it would hold up to a game's size
-for days.
-Check: read. Source: user (2026-11-24: reclaim internal storage).
+### STORE-7: a pkg the system's installer refuses is kept for bounded retries
+The copy is PS4Mount's (the user still has the original), so a refusal that may be transient does not
+make the user send the pkg again. Lodestar records the copy's file name, the first and last refusal times
+and the refusal count in its own `.install-retry` state file. The first retry is due 10 minutes after the
+first refusal; after a later refusal the next retry is due one hour later. Once the installer accepts or
+starts the copy, its retry state is cleared and the ordinary STORE-2 to STORE-4 rules apply. A copy still
+refused 6 hours after its first refusal is deleted, with the `[clean]` line required by STORE-8.
+Check: test (keep bar 2: data deletion; retry timing). Test: `test/unit.c` › `test_stage`.
+Source: issue #8 (2026-12-01); the times are values chosen in this change.
 
 ### STORE-8: every deletion above writes one `[clean]` line to the log
 The line says which file and why; for files, how many bytes. This is what lets a person see, in the
@@ -109,14 +116,13 @@ Source: transfer size arithmetic audit 2026-11-29.
 - Deleting anything in `/user/app`, `/user/patch` or `/user/addcont`.
 - Garbage-collecting macOS AppleDouble `._*` files on user drives. They are metadata garbage to
   Lodestar but not files Lodestar created; P4N-21 ignores them instead of deleting them.
-- Keeping a refused copy for a retry (see open questions).
 
 ## Open questions
 
 - The 10 minutes, 3 days and 2 hours are choices made in this PR (the first is older). Are they right
   for the people who use it? (2026-11-24)
-- STORE-7 deletes a copy after one refusal. If BGFT can refuse for a passing reason (a busy service),
-  the user must send the pkg again. Keep it for a retry instead? (2026-11-24)
+- STORE-7's 10 minute first retry, hourly later retries and 6 hour retention are first choices. Are they
+  right for the people who use it? (2026-12-01)
 - Whether app.db rows and kind-specific installed files become visible only after the installer no longer
   reads the source pkg is not proven without console evidence. Until hardware validation, STORE-3 is a
   conservative positive-evidence check, not proof about the installer's internal ordering. (2026-11-25)

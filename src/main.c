@@ -64,6 +64,7 @@
 #include "https.h"
 #include "bootplan.h"
 #include "install.h"
+#include "installretry.h"
 #include "klogdup.h"
 #include "lang.h"
 #include "logts.h"
@@ -7955,6 +7956,91 @@ static void upload_install_done(const char *path) {
     pthread_mutex_unlock(&g_inst_mu);
 }
 
+/* STORE-7: refusal state is durable, but all mutation and use of it happens in the main loop. */
+#define INSTALL_RETRY_STATE INSTALL_DIR "/" INSTALL_RETRY_STATE_NAME
+static install_retries_t g_inst_retries;
+static int g_inst_retries_loaded;
+
+static void install_retries_load(void) {
+    if (g_inst_retries_loaded)
+        return;
+    g_inst_retries_loaded = 1;
+    install_retries_init(&g_inst_retries);
+    size_t len = 0;
+    uint8_t *data = read_all(INSTALL_RETRY_STATE, &len);
+    if (data)
+        install_retries_parse(&g_inst_retries, (const char *)data, len);
+    mem_free(data);
+}
+
+static int install_retries_save(void) {
+    size_t cap = install_retry_format_cap();
+    char *text = mem_alloc(cap);
+    if (!text)
+        return -1;
+    int len = install_retries_format(&g_inst_retries, text, cap);
+    int rc = len < 0 || write_file(INSTALL_RETRY_STATE, text, (size_t)len, 0666) ? -1 : 0;
+    mem_free(text);
+    return rc;
+}
+
+static const char *install_basename(const char *path) {
+    const char *slash = strrchr(path, '/');
+    return slash ? slash + 1 : path;
+}
+
+static int install_retry_mark_path(const char *path, time_t now) {
+    install_retries_load();
+    int count = install_retry_mark(&g_inst_retries, install_basename(path), now);
+    if (!count) {
+        printf("[install] %s: retry state is full or invalid; the copy is left to ordinary storage cleanup\n", path);
+        return 0;
+    }
+    if (install_retries_save())
+        printf("[install] %s: could not save the retry state: %s\n", INSTALL_RETRY_STATE, strerror(errno));
+    return count;
+}
+
+static void install_retry_forget(const char *name) {
+    install_retries_load();
+    if (install_retry_remove(&g_inst_retries, name) && install_retries_save())
+        printf("[install] %s: could not save the retry state: %s\n", INSTALL_RETRY_STATE, strerror(errno));
+}
+
+/* Drops state whose pkg is gone. The pkg itself is deleted only through stage_action. */
+static void install_retry_prune(void) {
+    install_retries_load();
+    int changed = 0;
+    for (int i = g_inst_retries.n - 1; i >= 0; i--) {
+        char path[PATH_MAX];
+        struct stat st;
+        snprintf(path, sizeof(path), INSTALL_DIR "/%s", g_inst_retries.item[i].name);
+        if (lstat(path, &st) || !S_ISREG(st.st_mode))
+            changed |= install_retry_remove(&g_inst_retries, g_inst_retries.item[i].name);
+    }
+    if (changed && install_retries_save())
+        printf("[install] %s: could not save the retry state: %s\n", INSTALL_RETRY_STATE, strerror(errno));
+}
+
+/* The first due refused copy, if its file is still there. */
+static int install_retry_next(char *out, size_t n) {
+    install_retries_load();
+    time_t now = time(NULL);
+    for (int i = 0; i < g_inst_retries.n; i++) {
+        const install_retry_t *e = &g_inst_retries.item[i];
+        if (!install_retry_due(e, now))
+            continue;
+        char path[PATH_MAX];
+        struct stat st;
+        snprintf(path, sizeof(path), INSTALL_DIR "/%s", e->name);
+        if (lstat(path, &st) || !S_ISREG(st.st_mode))
+            continue;
+        snprintf(out, n, "%s", path);
+        return 1;
+    }
+    return 0;
+}
+
 /* The title ID and title of the pkg at path; 0 when read. */
 static int pkg_id_title(const char *path, char *tid, char *title, size_t n) {
     pkg_t *pkg = mem_alloc(sizeof(*pkg));
@@ -7972,14 +8058,33 @@ static int pkg_id_title(const char *path, char *tid, char *title, size_t n) {
     return rc;
 }
 
+/* STORE-3's positive evidence for one staged copy. */
+static int staged_install_complete(const char *path, uint64_t copy_size) {
+    pkg_check_t c;
+    if (pkg_check(path, g_fw, &c))
+        return 0;
+    char tid[10], root[96], app[PATH_MAX];
+    struct stat ast;
+    snprintf(tid, sizeof(tid), "%s", c.title_id);
+    if (stage_install_paths(c.kind, c.title_id, c.content_id, root, sizeof(root), app, sizeof(app)))
+        return 0;
+    int target_stat = !lstat(app, &ast);
+    return stage_installed_ok(is_game_id(tid), !layers_on_failclosed(root), db_confirms_registered(tid),
+                              target_stat && S_ISREG(ast.st_mode), target_stat ? (uint64_t)ast.st_size : 0,
+                              copy_size);
+}
+
 /* The installer service is used from the main loop only (the upload has a thread of its own). */
 static void install_received(void) {
     static uint64_t next_check;
     static int warned;
     char path[PATH_MAX];
+    int retry = 0;
     pthread_mutex_lock(&g_inst_mu);
     snprintf(path, sizeof(path), "%s", g_inst_path);
     pthread_mutex_unlock(&g_inst_mu);
+    if (!path[0])
+        retry = install_retry_next(path, sizeof(path));
     if (!path[0])
         return;
     uint64_t now = mono_ms();
@@ -8001,17 +8106,27 @@ static void install_received(void) {
         return;
     }
 
-    pthread_mutex_lock(&g_inst_mu);
-    g_inst_path[0] = 0;
-    pthread_mutex_unlock(&g_inst_mu);
+    if (!retry) {
+        pthread_mutex_lock(&g_inst_mu);
+        g_inst_path[0] = 0;
+        pthread_mutex_unlock(&g_inst_mu);
+    }
     warned = 0;
     next_check = 0;
     if (blocked) {
         printf("[install] %s refused: system database flagged as damaged\n", path);
+        next_check = mono_ms() + 10000;
         return;
     }
     if (missing) {
         printf("[install] %s: pending package is no longer available\n", path);
+        if (retry)
+            install_retry_forget(install_basename(path));
+        return;
+    }
+    if (retry && staged_install_complete(path, (uint64_t)st.st_size)) {
+        printf("[install] %s: already installed; retry state cleared\n", path);
+        install_retry_forget(install_basename(path));
         return;
     }
     char tid[10] = "", title[128] = "", url[PATH_MAX + 8], msg[PATH_MAX + 64];
@@ -8021,20 +8136,26 @@ static void install_received(void) {
                            sizeof(msg));
     printf("[install] %s: %s\n", path, msg);
     if (task < 0) {
-        /* refused by BGFT: the copy is PS4Mount's (the pkg stays where the user has it), and it
-         * would sit on the console's drive for days */
-        struct stat rst;
-        unsigned long long rbytes = stat(path, &rst) ? 0 : (unsigned long long)rst.st_size;
-        if (!unlink(path))
-            printf("[clean] %s: the system's installer refused it, the copy was deleted (%llu bytes)\n", path, rbytes);
-        else
-            printf("[install] could not delete %s: %s\n", path, strerror(errno));
-        notify_kind(NOTIFY_WARN, TR("%s could not be installed: the system's installer turned it down (see the log)",
+        /* STORE-7: the copy is PS4Mount's, so keep it for a bounded retry instead of
+         * making the user send it again when the refusal may be transient. */
+        int count = install_retry_mark_path(path, time(NULL));
+        if (count > 0) {
+            printf("[install] %s: copy kept for installer retry %d\n", path, count);
+            if (count == 1)
+                notify_kind(NOTIFY_WARN,
+                            TR("%s could not be installed yet: the system's installer turned it down. It will be tried again automatically (see the log)",
+                               "%s aún no se pudo instalar: el instalador del sistema lo rechazó. Se volverá a intentar automáticamente (mira el log)"),
+                            title);
+        } else {
+            notify_kind(NOTIFY_WARN, TR("%s could not be installed: the system's installer turned it down (see the log)",
                   "%s no se pudo instalar: el instalador del sistema lo rechazó (mira el log)"),
                title);
-    } else
+        }
+    } else {
+        install_retry_forget(install_basename(path));
         notify_detail(TR("Installing %s: it shows on the home screen when it is done", "Instalando %s: aparece en la pantalla de inicio cuando termine"),
                title);
+    }
 }
 
 /* Copies whose app the system has installed by now, and the leftovers nobody will finish
@@ -8044,16 +8165,19 @@ static void install_cleanup(void) {
     DIR *d = opendir(INSTALL_DIR);
     struct dirent *e;
     time_t now = time(NULL);
+    install_retry_prune();
     while (d && (e = readdir(d))) {
         if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, ".."))
             continue;
-        char path[PATH_MAX], tid[10] = "", app[PATH_MAX];
-        struct stat st, ast;
+        char path[PATH_MAX], tid[10] = "";
+        struct stat st;
         snprintf(path, sizeof(path), INSTALL_DIR "/%s", e->d_name);
         if (lstat(path, &st) || !S_ISREG(st.st_mode))
             continue;
         int receiving = upload_active() || __atomic_load_n(&g_panel_fetching, __ATOMIC_ACQUIRE) == 1;
-        switch (stage_action(e->d_name, (long)(now - st.st_mtime), receiving)) {
+        const install_retry_t *retry = install_retry_find(&g_inst_retries, e->d_name);
+        long rejected_age = retry ? (long)(now - retry->first) : 0;
+        switch (stage_action(e->d_name, (long)(now - st.st_mtime), receiving, retry != NULL, rejected_age)) {
         case STAGE_KEEP:
             continue;
         case STAGE_DELETE_PART:
@@ -8066,21 +8190,22 @@ static void install_cleanup(void) {
                 printf("[clean] %s: abandoned copy, deleted after %ld days (%llu bytes)\n", path,
                        (long)((now - st.st_mtime) / 86400), (unsigned long long)st.st_size);
             continue;
+        case STAGE_DELETE_REJECTED:
+            if (!unlink(path)) {
+                printf("[clean] %s: the system's installer refused it, retry time over, deleted after %ld hours (%llu bytes)\n",
+                       path, rejected_age / 3600, (unsigned long long)st.st_size);
+                install_retry_forget(e->d_name);
+            }
+            continue;
         case STAGE_VERIFY:
             break;
         }
+        if (!staged_install_complete(path, (uint64_t)st.st_size))
+            continue;
         pkg_check_t c;
         if (pkg_check(path, g_fw, &c))
             continue;
         snprintf(tid, sizeof(tid), "%s", c.title_id);
-        char root[96];
-        if (stage_install_paths(c.kind, c.title_id, c.content_id, root, sizeof(root), app, sizeof(app)))
-            continue;
-        int target_stat = !lstat(app, &ast);
-        if (!stage_installed_ok(is_game_id(tid), !layers_on_failclosed(root), db_confirms_registered(tid),
-                                target_stat && S_ISREG(ast.st_mode), target_stat ? (uint64_t)ast.st_size : 0,
-                                (uint64_t)st.st_size))
-            continue;
         if (!unlink(path))
             printf("[clean] %s: %s installed, copy deleted (%llu bytes)\n", path, tid, (unsigned long long)st.st_size);
     }
