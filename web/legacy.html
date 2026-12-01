@@ -243,8 +243,11 @@ function askPin() {
     }
   });
 }
+function ensurePin() {
+  api('/api/pin', 'POST', '', function (err) { if (err) askPin(); });
+}
 function checkPinConfig() {
-  api('/api/config', 'GET', null, function (err, c) { if (!err && c.pin) askPin(); });
+  api('/api/config', 'GET', null, function (err, c) { if (!err && c.pin) ensurePin(); });
 }
 
 var currentView = 'v-games', gamesScrollY = 0;
@@ -565,7 +568,7 @@ $('s-save').onclick = function () {
     '&internal=' + ($('s-internal').checked ? 1 : 0) + '&pin=' + ($('s-pin').checked ? 1 : 0) + '&restore_batch=' + $('s-rsize').value + '&lang=' + $('s-lang').value + '&paths=' + encodeURIComponent($('s-paths').value);
   api('/api/config', 'POST', body, function (err, j) {
     say(err ? (j && j.error ? j.error : t('Error: {0}', err)) : j.message);
-    if (!err) { show('v-games'); if ($('s-pin').checked) askPin(); load(); }
+    if (!err) { show('v-games'); if ($('s-pin').checked) ensurePin(); load(); }
   });
 };
 /* Saves the group size, then starts moving back (body: selected games, or '' for all). */

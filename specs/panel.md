@@ -90,11 +90,14 @@ unauthenticated. PIN authentication never weakens the panel-header or local-netw
 having a credential) takes the form field `pin=<six digits>`. When protection is off it returns
 `{"ok":true,"pin_required":false}`; when the PIN is correct it returns
 `{"ok":true,"pin_required":true}` and a session cookie
-`lodestar_session=<32 lowercase hex characters>; Path=/; HttpOnly; SameSite=Strict`; otherwise
-it returns the same 401 `pin_required` response. The session token is random per payload run,
-compared exactly, never logged, and invalid after reload. The browser panel asks for the PIN once
-after a 401, validates it through this endpoint, relies on the HttpOnly session cookie for later
-writes, and does not persist the PIN in browser storage.
+`lodestar_session=<32 lowercase hex characters>; Path=/; HttpOnly; SameSite=Strict`. A request
+that already carries the valid session cookie also returns `{"ok":true,"pin_required":true}`
+without rotating or reissuing that cookie; otherwise the route returns the same 401
+`pin_required` response. The session token is random per payload run, compared exactly, never
+logged, and invalid after reload. The browser panel first probes this bootstrap route without a
+PIN, asks the user only when that probe is refused, validates the answer through the same
+endpoint, relies on the HttpOnly session cookie for later writes and reloads, and does not
+persist the PIN in browser storage.
 
 Machine clients and the browser extension may instead send `X-Lodestar-PIN` on every write.
 The links relay port uses the same optional PIN rule for `/claim`, `/put` and `/drop` (without a

@@ -16,6 +16,7 @@ const GAMES = [
 const CFG = { batch: true, batch_size: 5, dlc: true, dlc_mode: 'external', dlc_big: false, internal: true,
   autorun: false, autorun_ok: true, autorun_path: '/data/payloads/lodestar-ps4.bin',
   restore_batch: 5, max_restore_batch: 10, paths: ['/'], organize: false, pin: false };
+let PIN_SESSION = false; // the browser's HttpOnly lodestar_session in the mock API
 let REPLY_LANG; // the language the console reports (undefined: none, English)
 let GAMES_VERSION = 'Lodestar test';
 let LINKS = { configured: false }; // GET /api/links
@@ -49,17 +50,37 @@ function page(file, opts) {
       w.setInterval = () => 0;
       w.scrollTo = () => {};
       w.confirm = () => (w.__confirm !== undefined ? w.__confirm : true);
-      w.prompt = () => (w.__prompt !== undefined ? w.__prompt : null);
+      w.__promptCount = 0;
+      w.prompt = () => { w.__promptCount++; return (w.__prompt !== undefined ? w.__prompt : null); };
       if (opts.dialog) {
         w.HTMLDialogElement.prototype.showModal = function () { this.setAttribute('open', ''); };
         w.HTMLDialogElement.prototype.close = function () { this.removeAttribute('open'); };
       }
-      w.fetch = (url, o) => { reqs.push({ url, method: (o && o.method) || 'GET', body: o && o.body, headers: (o && o.headers) || {} }); return Promise.resolve({ ok: true, json: () => Promise.resolve(reply(url)) }); };
+      w.fetch = (url, o) => {
+        reqs.push({ url, method: (o && o.method) || 'GET', body: o && o.body, headers: (o && o.headers) || {} });
+        if (url === '/api/pin') {
+          if (o && o.body === 'pin=123456') PIN_SESSION = true;
+          const pass = PIN_SESSION;
+          return Promise.resolve({ ok: pass, json: () => Promise.resolve(pass ? { ok: true, pin_required: true } : { ok: false, error: 'pin_required' }) });
+        }
+        return Promise.resolve({ ok: true, json: () => Promise.resolve(reply(url)) });
+      };
       w.XMLHttpRequest = function () {
         const x = this; x.readyState = 0;
         x.open = (m, u) => { x.m = m; x.u = u; };
         x.setRequestHeader = () => {};
-        x.send = b => { reqs.push({ url: x.u, method: x.m, body: b }); setTimeout(() => { x.readyState = 4; x.status = 200; x.responseText = JSON.stringify(reply(x.u)); x.onreadystatechange(); }, 1); };
+        x.send = b => {
+          reqs.push({ url: x.u, method: x.m, body: b });
+          setTimeout(() => {
+            let pass = true, payload = reply(x.u);
+            if (x.u === '/api/pin') {
+              if (b === 'pin=123456') PIN_SESSION = true;
+              pass = PIN_SESSION;
+              payload = pass ? { ok: true, pin_required: true } : { ok: false, error: 'pin_required' };
+            }
+            x.readyState = 4; x.status = pass ? 200 : 401; x.responseText = JSON.stringify(payload); x.onreadystatechange();
+          }, 1);
+        };
       };
     } });
   return { dom, w: dom.window, d: dom.window.document, reqs, nav };
@@ -595,19 +616,32 @@ function tKeys(file) {
 
   // --- PANEL-16: an enabled PIN is asked once in the browser and validated through /api/pin
   CFG.pin = true;
+  PIN_SESSION = false;
   p = page('index.html', { dialog: true }); ({ w, d, reqs } = p);
   w.__prompt = '123456';
   await tick(); await tick();
-  ok(reqs.some(r => r.url === '/api/pin' && r.method === 'POST' && r.body === 'pin=123456'),
+  ok(w.__promptCount === 1 && reqs.some(r => r.url === '/api/pin' && r.method === 'POST' && r.body === 'pin=123456'),
     'modern panel asks the PIN once and validates it through /api/pin');
   const pinReq = reqs.find(r => r.url === '/api/pin');
   ok(pinReq && pinReq.headers['X-Lodestar'] === '1', 'the modern PIN bootstrap keeps the panel header');
+  p = page('index.html', { dialog: true }); ({ w, d, reqs } = p);
+  w.__prompt = '123456';
+  await tick(); await tick();
+  ok(w.__promptCount === 0 && !reqs.some(r => r.url === '/api/pin' && r.body === 'pin=123456'),
+    'modern panel reuses the valid PIN session instead of asking again');
+  PIN_SESSION = false;
   p = page('legacy.html', {}); ({ w, d, reqs } = p);
   w.__prompt = '123456';
   await tick(); await tick();
-  ok(reqs.some(r => r.url === '/api/pin' && r.method === 'POST' && r.body === 'pin=123456'),
+  ok(w.__promptCount === 1 && reqs.some(r => r.url === '/api/pin' && r.method === 'POST' && r.body === 'pin=123456'),
     'legacy panel asks the PIN once and validates it through /api/pin');
+  p = page('legacy.html', {}); ({ w, d, reqs } = p);
+  w.__prompt = '123456';
+  await tick(); await tick();
+  ok(w.__promptCount === 0 && !reqs.some(r => r.url === '/api/pin' && r.body === 'pin=123456'),
+    'legacy panel reuses the valid PIN session instead of asking again');
   CFG.pin = false;
+  PIN_SESSION = false;
 
   // --- in Spanish: the console says "es"
   REPLY_LANG = 'es';

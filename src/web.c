@@ -1239,8 +1239,11 @@ static void web_dispatch(int fd, web_req_t *r, int slot) {
             static const char off_body[] = "{\"ok\":true,\"pin_required\":false}";
             reply(fd, "200 OK", "application/json; charset=utf-8", off_body, sizeof(off_body) - 1);
         } else {
-            char pin[32];
-            if (form_field(body, "pin", pin, sizeof(pin)) || !panel_pin_check(pin)) {
+            static const char ok_body[] = "{\"ok\":true,\"pin_required\":true}";
+            char cookie[2048], pin[32];
+            if (!header_value(req, "Cookie:", cookie, sizeof(cookie)) && panel_pin_cookie_ok(cookie)) {
+                reply(fd, "200 OK", "application/json; charset=utf-8", ok_body, sizeof(ok_body) - 1);
+            } else if (form_field(body, "pin", pin, sizeof(pin)) || !panel_pin_check(pin)) {
                 pin_refused(fd);
             } else {
                 char session[PANEL_SESSION_HEX + 1], extra[160];
@@ -1249,10 +1252,11 @@ static void web_dispatch(int fd, web_req_t *r, int slot) {
                 } else {
                     snprintf(extra, sizeof(extra),
                              "Set-Cookie: lodestar_session=%s; Path=/; HttpOnly; SameSite=Strict\r\n", session);
-                    static const char ok_body[] = "{\"ok\":true,\"pin_required\":true}";
                     reply_extra(fd, "200 OK", "application/json; charset=utf-8", extra, ok_body, sizeof(ok_body) - 1);
                 }
             }
+            memset(cookie, 0, sizeof(cookie));
+            memset(pin, 0, sizeof(pin));
         }
     } else if (!strcmp(path, "/api/config") && !post) {
         buf_t b = {0};

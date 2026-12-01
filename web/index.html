@@ -413,8 +413,11 @@ function askPin() {
     askPin();
   });
 }
+function ensurePin() {
+  api('/api/pin', 'POST', '').catch(askPin);
+}
 function checkPinConfig() {
-  api('/api/config').then(function (c) { if (c.pin) askPin(); }).catch(function () {});
+  api('/api/config').then(function (c) { if (c.pin) ensurePin(); }).catch(function () {});
 }
 
 function api(path, method, body) {
@@ -961,7 +964,7 @@ $('setform').onsubmit = function (e) {
     '&internal=' + ($('s-internal').checked ? 1 : 0) + '&organize=' + ($('s-organize').checked ? 1 : 0) + '&klog=' + ($('s-klog').checked ? 1 : 0) + '&autorun=' + ($('s-autorun').checked ? 1 : 0) + '&pin=' + ($('s-pin').checked ? 1 : 0) + '&restore_batch=' + $('s-rsize').value + '&lang=' + $('s-lang').value + '&paths=' + encodeURIComponent($('s-paths').value);
   fetch('/api/config', {method: 'POST', cache: 'no-store', headers: {'X-Lodestar': '1', 'Content-Type': 'application/x-www-form-urlencoded'}, body: body})
     .then(function (r) { return r.json(); })
-    .then(function (j) { toast(j.message || j.error); if (j.ok) { $('setdlg').close(); if ($('s-pin').checked) askPin(); load(); } })
+    .then(function (j) { toast(j.message || j.error); if (j.ok) { $('setdlg').close(); if ($('s-pin').checked) ensurePin(); load(); } })
     .catch(function (err) { toast(t('Error: {0}', err.message)); });
 };
 /* --- sending pkgs from this computer --- */

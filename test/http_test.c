@@ -343,6 +343,8 @@ int main(void) {
     CHECK(status(r, "401") && g_stub_calls == before);
     r = postw("/api/pin", "pin=000000");
     CHECK(status(r, "401") && strstr(r, "\"error\":\"pin_required\""));
+    r = postw("/api/pin", "");
+    CHECK(status(r, "401") && strstr(r, "\"error\":\"pin_required\""));
     r = post("/api/pin", "pin=123456");
     CHECK(status(r, "403")); /* the bootstrap still needs the panel header */
     r = postw("/api/pin", "pin=123456");
@@ -360,6 +362,9 @@ int main(void) {
     }
     CHECK(strlen(cookie) > strlen("lodestar_session=") + 20);
     char pinreq[1024];
+    snprintf(pinreq, sizeof(pinreq), "POST /api/pin HTTP/1.1\r\nX-Lodestar: 1\r\nCookie: %s\r\nContent-Length: 0\r\n\r\n", cookie);
+    r = ask(pinreq);
+    CHECK(status(r, "200") && strstr(r, "\"pin_required\":true") && !strstr(r, "Set-Cookie:"));
     snprintf(pinreq, sizeof(pinreq), "POST /api/config HTTP/1.1\r\nX-Lodestar: 1\r\nX-Lodestar-PIN: 123456\r\nContent-Length: 7\r\n\r\nbatch=1");
     r = ask(pinreq);
     CHECK(status(r, "200") && !strcmp(g_stub_call, "config"));
