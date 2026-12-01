@@ -63,7 +63,7 @@ function headerRule(id, header) {
   api.declarativeNetRequest.updateSessionRules({
     removeRuleIds: [id],
     addRules: [{ id: id, priority: 1, action: { type: 'modifyHeaders', requestHeaders: [header] },
-      condition: { initiatorDomains: [api.runtime.id], tabIds: [-1], resourceTypes: ['xmlhttprequest'] } }]
+      condition: { initiatorDomains: [new URL(api.runtime.getURL('/')).hostname], tabIds: [-1], resourceTypes: ['xmlhttprequest'] } }]
   }).catch(function (e) { console.log('header rule', header.header, e); });
 }
 headerRule(1, { header: 'origin', operation: 'remove' });

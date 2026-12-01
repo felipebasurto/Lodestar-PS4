@@ -67,7 +67,7 @@ function backgroundCase(send, failSave) {
     notifications: { create: (x) => { calls.notify.push(x.message); } },
     action: { setBadgeText: () => {}, setBadgeBackgroundColor: () => {} },
     alarms: { create: () => {}, onAlarm: { addListener: () => {} } },
-    runtime: { id: 'lodestar-test', onMessage: { addListener: () => {} } },
+    runtime: { id: 'lodestar-test', getURL: () => 'moz-extension://lodestar-test/', onMessage: { addListener: () => {} } },
     declarativeNetRequest: { updateSessionRules: () => Promise.resolve() }
   };
   const c = {

@@ -4,3 +4,4 @@ __pycache__/
 node_modules/
 .impeccable/
 tools/rereg/rereg.elf
+test/web/.browser-cache/
