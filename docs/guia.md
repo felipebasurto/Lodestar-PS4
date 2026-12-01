@@ -2,7 +2,7 @@
 
 [English](guide.md) · [Volver al README](../README.md)
 
-Esta guía describe **[Lodestar 3.1.0](https://github.com/felipebasurto/Lodestar-PS4/releases/tag/v3.1.0)**.
+Esta guía describe **[Lodestar 3.1.1](https://github.com/felipebasurto/Lodestar-PS4/releases/tag/v3.1.1)**.
 
 - [Qué es cada pieza](#qué-es-cada-pieza)
 - [Primera vez, paso a paso](#primera-vez-paso-a-paso)
@@ -161,7 +161,7 @@ Carga el payload y pulsa **✕**. La app también reintenta sola cada pocos segu
 
 ![Panel web](panel-main-es.png)
 
-Abre `http://<IP de la PS4>:8780` desde un equipo de tu red. Por defecto no pide PIN. Si activas **Pedir un PIN antes de hacer cambios** en Ajustes, la consola muestra un PIN de seis dígitos en una notificación al arrancar Lodestar y el navegador lo pide una vez. El PIN no se guarda en el registro ni en la configuración; cambia al cargar Lodestar de nuevo. Aun con PIN es HTTP local: úsalo solo en una red de confianza.
+Abre `http://<IP de la PS4>:8780` desde un equipo de tu red. Por defecto no pide PIN. Activa **Pedir un PIN antes de hacer cambios** en Ajustes para usar los seis dígitos que muestra una notificación de la consola. El navegador vuelve a pedirlo si caduca la sesión. Tras cinco intentos incorrectos, espera a que termine la ventana de 60 segundos antes de introducirlo. Lodestar genera un PIN nuevo cada vez que se carga. Usa el panel solo en una red de confianza porque funciona con HTTP sin cifrar.
 
 - **Arriba:** Buscar juegos, Enviar paquetes, Importar desde URL, las notificaciones y **Más** (Ajustes, Quitar varios, Log y Detener).
 - **Encima de la lista:** el buscador, los filtros por estado y por plataforma, y el espacio libre de cada unidad.

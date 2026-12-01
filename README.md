@@ -5,7 +5,7 @@
 **Organiza y monta tus paquetes locales de PS4 desde USB o el almacenamiento de la consola.**
 **Organize and mount your local PS4 packages from USB or console storage.**
 
-**[Empezar](#uso) · [Guía completa](docs/guia.md) · [Getting started](#use) · [User guide](docs/guide.md) · [Descargas / Downloads](https://github.com/felipebasurto/Lodestar-PS4/releases/tag/v3.1.0)**
+**[Empezar](#uso) · [Guía completa](docs/guia.md) · [Getting started](#use) · [User guide](docs/guide.md) · [Descargas / Downloads](https://github.com/felipebasurto/Lodestar-PS4/releases/tag/v3.1.1)**
 
 > [!IMPORTANT]
 > **¿Vienes de la 3.0.0 o anterior?** Lee antes las [notas de la 3.1.0](https://github.com/felipebasurto/Lodestar-PS4/releases/tag/v3.1.0): cambian la carpeta del USB, el puerto del panel y la app.
@@ -80,7 +80,7 @@ La explicación completa, con capturas de cada pantalla, está en la **[guía de
 
 ### Primera vez
 
-1. **Descarga** [`lodestar-ps4.bin`](https://github.com/felipebasurto/Lodestar-PS4/releases/download/v3.1.0/lodestar-ps4.bin) y cópialo en **`/data/payloads/`** de la consola.
+1. **Descarga** [`lodestar-ps4.bin`](https://github.com/felipebasurto/Lodestar-PS4/releases/download/v3.1.1/lodestar-ps4.bin) y cópialo en **`/data/payloads/`** de la consola.
 2. **Carga Lodestar.** Aparece una notificación con `Lodestar <versión> listo` y la dirección del panel. Hay que repetirlo **después de cada arranque**, salvo que actives **Arrancar con GoldHEN**.
 3. **Abre la app o el panel** (`http://<IP de la PS4>:8780`), elige los ajustes y **guarda**. Hasta que guardes explícitamente, no se añade ni registra ningún juego existente.
 4. **Pon los juegos** (con su actualización y sus DLC):
@@ -95,7 +95,7 @@ La explicación completa, con capturas de cada pantalla, está en la **[guía de
 
 ### La app de PS4
 
-La app se instala sola cuando hay una release de la versión y la consola tiene internet. Si no, instala [`lodestar-panel.pkg`](https://github.com/felipebasurto/Lodestar-PS4/releases/download/v3.1.0/lodestar-panel.pkg) con el instalador de paquetes de GoldHEN. Usa `LODS00001` y aparece como un icono separado llamado **Lodestar**; no reemplaza la app `PSMT00001` de PS4Mount. Necesita el payload cargado. Si ya tenías la app de una versión anterior, instala ese pkg una vez: Lodestar solo la instala por su cuenta cuando falta.
+La app se instala sola cuando hay una release de la versión y la consola tiene internet. Si no, instala [`lodestar-panel.pkg`](https://github.com/felipebasurto/Lodestar-PS4/releases/download/v3.1.1/lodestar-panel.pkg) con el instalador de paquetes de GoldHEN. Usa `LODS00001` y aparece como un icono separado llamado **Lodestar**; no reemplaza la app `PSMT00001` de PS4Mount. Necesita el payload cargado. Si ya tenías la app de una versión anterior, instala ese pkg una vez: Lodestar solo la instala por su cuenta cuando falta.
 
 ![La app de PS4](docs/app-library-es.png)
 
@@ -305,7 +305,7 @@ The full explanation, with a screenshot of every screen, is in the **[user guide
 
 ### First time
 
-1. **Download** [`lodestar-ps4.bin`](https://github.com/felipebasurto/Lodestar-PS4/releases/download/v3.1.0/lodestar-ps4.bin) and copy it to **`/data/payloads/`** on the console.
+1. **Download** [`lodestar-ps4.bin`](https://github.com/felipebasurto/Lodestar-PS4/releases/download/v3.1.1/lodestar-ps4.bin) and copy it to **`/data/payloads/`** on the console.
 2. **Load Lodestar.** A notification shows `Lodestar <version> ready` and the panel address. Do it again **after every boot**, unless you turn on **Start with GoldHEN**.
 3. **Open the app or the panel** (`http://<PS4 IP>:8780`), choose the settings and **save**. No existing game is added or registered automatically until you explicitly save.
 4. **Add games** (with their update and add-ons):
@@ -320,7 +320,7 @@ The full explanation, with a screenshot of every screen, is in the **[user guide
 
 ### The PS4 app
 
-The app installs itself when there is a release for the version and the console has internet. Otherwise install [`lodestar-panel.pkg`](https://github.com/felipebasurto/Lodestar-PS4/releases/download/v3.1.0/lodestar-panel.pkg) with GoldHEN’s Package Installer. It uses `LODS00001` and appears as a separate tile named **Lodestar**; it does not replace PS4Mount’s `PSMT00001` app. It needs the payload loaded. If you already have the app from an earlier version, install that pkg once: Lodestar only installs it by itself when it is missing.
+The app installs itself when there is a release for the version and the console has internet. Otherwise install [`lodestar-panel.pkg`](https://github.com/felipebasurto/Lodestar-PS4/releases/download/v3.1.1/lodestar-panel.pkg) with GoldHEN’s Package Installer. It uses `LODS00001` and appears as a separate tile named **Lodestar**; it does not replace PS4Mount’s `PSMT00001` app. It needs the payload loaded. If you already have the app from an earlier version, install that pkg once: Lodestar only installs it by itself when it is missing.
 
 ![The PS4 app](docs/app-library-en.png)
 

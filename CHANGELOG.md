@@ -2,6 +2,22 @@
 
 Lodestar (PS4Mount PS4 before 2.0.0) began as a PS4-only port of [PS4Mount](https://github.com/gasb07/ps4mount) by gasb07 (PS5); its versions start again at 0.1.0. The history of the original is in its project and in this repository's git history.
 
+## 3.1.1
+
+- The optional panel PIN protects writes from the web panel and browser extension. Enable it in Settings and read the six digits on the PS4. The web panel keeps a session for the current payload run. If that session expires, the panel asks again and retries the write once.
+- After five incorrect PIN attempts, PIN verification pauses for the rest of the 60-second window. The panel and the extension's relay share that limit.
+- Lodestar keeps its copy when the system installer refuses a package. The first retry is due after ten minutes, with later retries due hourly. After six hours of refusals Lodestar removes its copy and records the reason in the log.
+
+The PIN is a basic access barrier for a trusted local network. The new payload has automated test coverage. Physical checks for the native app, deletion safety and firmware behavior remain open in the [issue tracker](https://github.com/felipebasurto/Lodestar-PS4/issues). If upgrading from 3.0.0 or earlier, follow the [3.1.0 migration steps](https://github.com/felipebasurto/Lodestar-PS4/releases/tag/v3.1.0).
+
+**Español**
+
+- El PIN opcional del panel protege las escrituras del panel web y de la extensión. Actívalo en Ajustes y lee los seis dígitos en la PS4. El panel web conserva una sesión durante esa ejecución del payload. Si caduca, vuelve a pedir el PIN y reintenta la escritura una vez.
+- Tras cinco intentos con un PIN incorrecto, la verificación se bloquea hasta que termine la ventana de 60 segundos. El panel y el relay de la extensión comparten ese límite.
+- Si el instalador del sistema rechaza un paquete, Lodestar conserva su copia para reintentar. El primer reintento puede hacerse a los diez minutos y los siguientes, cada hora. Tras seis horas de rechazos, Lodestar elimina su copia y registra el motivo.
+
+El PIN es una barrera básica para una red local de confianza. El nuevo payload tiene cobertura de pruebas automatizadas. Las comprobaciones en consola de la app nativa, la protección de borrado y el comportamiento por firmware siguen abiertas en las [incidencias](https://github.com/felipebasurto/Lodestar-PS4/issues). Si vienes de la 3.0.0 o anterior, sigue los [pasos de migración de la 3.1.0](https://github.com/felipebasurto/Lodestar-PS4/releases/tag/v3.1.0).
+
 ## 3.1.0
 
 **The first stable release with the new Lodestar identity and the native PS4 app.**

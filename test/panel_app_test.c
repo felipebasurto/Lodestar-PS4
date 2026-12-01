@@ -20,7 +20,6 @@ typedef struct {
     pthread_mutex_t mu;
     pthread_cond_t cv;
     int started_count;
-    int finished_count;
     int block_requests;
     int release_requests;
     int stop_observed;
@@ -223,10 +222,6 @@ static panel_result mock_perform(void *ctx, const panel_request *req, const int 
         }
     }
 
-    pthread_mutex_lock(&m->mu);
-    m->finished_count++;
-    pthread_cond_broadcast(&m->cv);
-    pthread_mutex_unlock(&m->mu);
     return r;
 }
 
@@ -271,11 +266,13 @@ static void wait_started(mock_env *m, int target) {
     pthread_mutex_unlock(&m->mu);
 }
 
-static void wait_finished(mock_env *m, int target) {
-    pthread_mutex_lock(&m->mu);
-    while (m->finished_count < target)
-        pthread_cond_wait(&m->cv, &m->mu);
-    pthread_mutex_unlock(&m->mu);
+/* Wait for the worker to publish its response, rather than for the HTTP mock to return. */
+static void wait_reply(panel_app *app) {
+    assert(app->active);
+    pthread_mutex_lock(&app->mutex);
+    while (!app->reply.kind)
+        pthread_cond_wait(&panel_host_reply_cond, &app->mutex);
+    pthread_mutex_unlock(&app->mutex);
 }
 
 /* Test 1 (PANEL-10): Shutdown cooperatively aborts a blocked worker and joins cleanly. */
@@ -333,7 +330,7 @@ static void test_write_not_clobbered_by_read(void) {
 
     panel_pad idle = {.connected = 1};
     panel_app_tick(&app, &idle, 100);
-    wait_finished(&m, 1); /* Initial TASK_LOAD completes */
+    wait_reply(&app); /* Initial TASK_LOAD completes */
     panel_app_tick(&app, &idle, 116);
     assert(app.online == 1 && app.catalog && app.catalog->count == 20);
 
@@ -375,17 +372,12 @@ static void test_write_not_clobbered_by_read(void) {
     pthread_cond_broadcast(&m.cv);
     pthread_mutex_unlock(&m.mu);
 
-    int target_done = before_start + 3;
-    for (int t = 60300; t < 65000; t += 16) {
-        panel_app_tick(&app, &idle, t);
-        pthread_mutex_lock(&m.mu);
-        int done = m.finished_count;
-        pthread_mutex_unlock(&m.mu);
-        if (done >= target_done)
-            break;
-        wait_finished(&m, done + 1);
+    int64_t now = 60300;
+    for (int reply = 0; reply < 3; reply++) {
+        wait_reply(&app);
+        panel_app_tick(&app, &idle, now);
+        now += 16;
     }
-    panel_app_tick(&app, &idle, 65100);
     pthread_mutex_lock(&m.mu);
     assert(m.req_counts[TASK_SCAN] >= 1);
     assert(m.req_counts[TASK_ADDR] >= 1);
@@ -409,7 +401,7 @@ static void test_ime_target_and_cooldown(void) {
 
     panel_pad idle = {.connected = 1};
     panel_app_tick(&app, &idle, 100);
-    wait_finished(&m, 1);
+    wait_reply(&app);
     panel_app_tick(&app, &idle, 116);
 
     /* Open search IME via L2 wheel sector 4 (Search). */
@@ -462,7 +454,7 @@ static void test_wheel_and_holds_decoupled_from_http(void) {
 
     panel_pad idle = {.connected = 1};
     panel_app_tick(&app, &idle, 100);
-    wait_finished(&m, 1);
+    wait_reply(&app);
     /* Set block_requests BEFORE tick 116 so the first background TASK_ART blocks cleanly. */
     pthread_mutex_lock(&m.mu);
     m.block_requests = 1;
@@ -491,7 +483,7 @@ static void test_wheel_and_holds_decoupled_from_http(void) {
     m.block_requests = 0;
     pthread_cond_broadcast(&m.cv);
     pthread_mutex_unlock(&m.mu);
-    wait_finished(&m, 2); /* TASK_ART #1 completes while wheel is open */
+    wait_reply(&app); /* TASK_ART #1 completes while wheel is open */
 
     for (int s = 0; s < 6; s++) {
         panel_pad p = {.connected = 1, .buttons = PANEL_BTN_L2, .lx = dirs[s][0], .ly = dirs[s][1]};
@@ -700,7 +692,7 @@ static void test_menu_feel_repeat_hysteresis_and_memory(void) {
     panel_pad idle = {.connected = 1};
     int64_t now = 1000;
     panel_app_tick(&app, &idle, now);
-    wait_finished(&m, 1);
+    wait_reply(&app);
     now += 16;
     panel_app_tick(&app, &idle, now);
     assert(app.online && app.visible_count >= 16);
@@ -791,14 +783,10 @@ static void test_menu_feel_repeat_hysteresis_and_memory(void) {
     now += 20;
     panel_app_tick(&app, &idle, now);
     while (!app.config_ready) {
-        pthread_mutex_lock(&m.mu);
-        int done_now = m.finished_count;
-        pthread_mutex_unlock(&m.mu);
-        panel_app_tick(&app, &idle, now);
-        if (app.config_ready)
-            break;
-        wait_finished(&m, done_now + 1);
         now += 16;
+        panel_app_tick(&app, &idle, now);
+        if (!app.config_ready)
+            wait_reply(&app);
     }
     assert(app.page == SETTINGS && app.config_ready && app.in_sidebar == 1 && app.category == 0);
     /* Move to category 1, enter rows, move to row 1, then leave Settings with Circle. */
@@ -874,7 +862,7 @@ static void test_activity_progress_and_coexist_prompt(void) {
     int64_t now = 1000;
     panel_pad idle = {.connected = 1};
     panel_app_tick(&app, &idle, now);
-    wait_finished(&m, 1);
+    wait_reply(&app);
     now += 16;
     panel_app_tick(&app, &idle, now);
 
@@ -902,12 +890,11 @@ static void test_activity_progress_and_coexist_prompt(void) {
     pthread_mutex_unlock(&m.mu);
 
     now += 1100;
-    int prev_fin = m.finished_count;
     panel_app_tick(&app, &idle, now);
-    wait_finished(&m, prev_fin + 1);
+    wait_reply(&app);
     now += 16;
     panel_app_tick(&app, &idle, now);
-    wait_finished(&m, prev_fin + 2);
+    wait_reply(&app);
     now += 16;
     panel_app_tick(&app, &idle, now);
     assert(app.activity.busy == 0);
@@ -923,15 +910,14 @@ static void test_activity_progress_and_coexist_prompt(void) {
     pthread_mutex_unlock(&m.mu);
 
     panel_pad cross = {.connected = 1, .buttons = PANEL_BTN_CROSS};
-    prev_fin = m.finished_count;
     now += 16;
     panel_app_tick(&app, &cross, now);
     now += 16;
     panel_app_tick(&app, &idle, now); /* schedule() submits queued TASK_SAVE */
-    wait_finished(&m, prev_fin + 1);
+    wait_reply(&app);
     now += 16;
     panel_app_tick(&app, &idle, now); /* accept TASK_SAVE + schedule queued TASK_LOAD */
-    wait_finished(&m, prev_fin + 2);
+    wait_reply(&app);
     now += 16;
     panel_app_tick(&app, &idle, now);
     assert(!strcmp(m.last_save_form, "coexist_ack=1"));
@@ -970,7 +956,7 @@ static void test_log_viewer_and_restore_polling(void) {
     int64_t now = 1000;
     panel_pad idle = {.connected = 1};
     panel_app_tick(&app, &idle, now);
-    wait_finished(&m, 1);
+    wait_reply(&app);
     now += 16;
     panel_app_tick(&app, &idle, now);
 
@@ -981,24 +967,22 @@ static void test_log_viewer_and_restore_polling(void) {
     panel_app_tick(&app, &l2, now);
     now += 16;
     panel_app_tick(&app, &l2_settings, now);
-    int prev_fin = m.finished_count;
     now += 16;
     panel_app_tick(&app, &idle, now); /* release wheel -> SETTINGS, queues TASK_CONFIG */
     assert(app.page == SETTINGS);
     now += 16;
     panel_app_tick(&app, &idle, now);
-    wait_finished(&m, prev_fin + 1);
+    wait_reply(&app);
     now += 16;
     panel_app_tick(&app, &idle, now);
 
     panel_pad tri = {.connected = 1, .buttons = PANEL_BTN_TRIANGLE};
-    prev_fin = m.finished_count;
     now += 16;
     panel_app_tick(&app, &tri, now);
     assert(app.page == LOGVIEW && app.log_back == SETTINGS);
     now += 16;
     panel_app_tick(&app, &idle, now); /* schedule() submits TASK_LOG */
-    wait_finished(&m, prev_fin + 1);
+    wait_reply(&app);
     now += 16;
     panel_app_tick(&app, &idle, now);
     assert(app.log_ready == 1 && app.log_lines == 30 && app.log_scroll == 30 - LOG_VISIBLE_LINES);
@@ -1021,15 +1005,14 @@ static void test_log_viewer_and_restore_polling(void) {
     /* Square in Settings when restored_count > 0 calls POST /api/restored/forget and returns to LIBRARY. */
     app.config.restored_count = 2;
     panel_pad sq = {.connected = 1, .buttons = PANEL_BTN_SQUARE};
-    prev_fin = m.finished_count;
     now += 16;
     panel_app_tick(&app, &sq, now);
     now += 16;
     panel_app_tick(&app, &idle, now); /* schedule() submits TASK_CHANGE /api/restored/forget */
-    wait_finished(&m, prev_fin + 1);
+    wait_reply(&app);
     now += 16;
     panel_app_tick(&app, &idle, now); /* accept TASK_CHANGE + schedule queued TASK_LOAD */
-    wait_finished(&m, prev_fin + 2);
+    wait_reply(&app);
     now += 16;
     panel_app_tick(&app, &idle, now);
     assert(!strcmp(m.last_change_path, "/api/restored/forget"));
@@ -1042,12 +1025,11 @@ static void test_log_viewer_and_restore_polling(void) {
     app.in_sidebar = 0;
     app.setting_row = 4; /* count=3 (Console), count+1=4 -> Stop payload */
     panel_pad cross = {.connected = 1, .buttons = PANEL_BTN_CROSS};
-    prev_fin = m.finished_count;
     now += 16;
     panel_app_tick(&app, &cross, now);
     now += 16;
     panel_app_tick(&app, &idle, now); /* schedule() submits TASK_STOP */
-    wait_finished(&m, prev_fin + 1);
+    wait_reply(&app);
     now += 16;
     panel_app_tick(&app, &idle, now);
     assert(m.req_counts[TASK_STOP] == 1 && app.online == 0 && app.page == LIBRARY && app.catalog == NULL);
@@ -1055,14 +1037,6 @@ static void test_log_viewer_and_restore_polling(void) {
     panel_app_destroy(&app);
     applog_close(&log);
     mock_destroy(&m);
-}
-
-/* Wait for the worker to publish its response, rather than for the HTTP mock to return. */
-static void wait_reply(panel_app *app) {
-    pthread_mutex_lock(&app->mutex);
-    while (!app->reply.kind)
-        pthread_cond_wait(&panel_host_reply_cond, &app->mutex);
-    pthread_mutex_unlock(&app->mutex);
 }
 
 static void test_restored_forget_failure_keeps_count(void) {
