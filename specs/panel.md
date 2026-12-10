@@ -278,3 +278,19 @@ Check: test (`test/panel_api_test.c` for `api_log` and `restored_count`, `test/p
 restored forget, stop payload and post-change polling, `test/panel_restore_contract_test.py` for destination
 notices and exclusion errors, `test/panel_render_test.c` for pixel-exact rendering).
 Source: real PS4 `v3.1.0-rc.5` hardware test and owner feedback, 2026-11-29.
+### PANEL-17: the web panels warn when itemzflow is installed alongside Lodestar
+
+A user on 3.1.1 reported app.db flagged as corrupted and the console rebooting while scanning with
+itemzflow, until `/data/Lodestar` was deleted; the suspected cause is itemzflow writing the system
+database directly while games registered by Lodestar are present (not yet confirmed on a console).
+Lodestar detects itemzflow read-only, never writing, locking or deleting anything: its title id
+`ITEM00001` through the existing read-only app.db lookup (`db_confirms_registered`), or a
+`/user/app/ITEM00001` folder. The probe runs at scan time. While either signal is present,
+`/api/games` and `/api/status` report `"itemzflow":true`, and both web panels (`web/index.html`,
+`web/legacy.html`) show a top-level warning, in English or Spanish, that itemzflow's game scan or
+database repair can corrupt the console's game database while Lodestar games are added and must not
+be run on Lodestar's folders. The first detection of a payload run writes one `[main]` line to the
+log; there is never a popup notification for it, and nothing is written more than once per run.
+Check: test (`test/itemzflow_test.c` for detection, `test/web/panel.test.js` for the banner in both
+panels, English and Spanish); read for the once-per-run log line.
+Source: user report on Lodestar 3.1.1 (2026-12-10); owner warning request.

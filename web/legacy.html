@@ -75,6 +75,7 @@ textarea{width:100%;min-height:90px;font-family:monospace;font-size:14px}
 #coexist-banner{border-bottom:1px solid #7d6527;color:#ffcb47;padding:0 0 12px;margin:0 0 24px}
 #coexist-banner .cx-main{font-weight:500}
 #coexist-banner .cx-detail{color:#c9be9e;font-size:.9em;margin-top:4px}
+#itemzflow-banner{border-bottom:1px solid #7d6527;color:#ffcb47;padding:0 0 12px;margin:0 0 24px}
 #actbar{border:1px solid #2c3036;background:#121418;padding:10px 14px;margin:0 0 12px;font-size:16px}
 #actbar .db-main{font-weight:500;display:block}
 #actbar .db-sub{color:#a9aeb6;font-size:15px;display:block;margin-top:4px}
@@ -115,6 +116,9 @@ pre{white-space:pre-wrap;font-size:12px;background:#050607;padding:12px;border:1
     <div class="cx-main" id="cx-main"></div>
     <div class="cx-detail" id="cx-detail"></div>
     <div style="margin-top:8px"><button type="button" id="cx-use" style="display:none"></button></div>
+  </div>
+  <div id="itemzflow-banner" role="alert" style="display:none">
+    <div id="izf-main"></div>
   </div>
   <div id="restart-banner" style="display:none">
     <div class="rb-main" id="rb-main"></div>
@@ -455,6 +459,10 @@ function load(done) {
     } else {
       $('cx-use').style.display = 'none';
     }
+    var izb = $('itemzflow-banner');
+    izb.style.display = j.itemzflow ? 'block' : 'none';
+    if (j.itemzflow)
+      $('izf-main').textContent = t("itemzflow is installed. Its game scan or database repair can corrupt the console's game database while Lodestar games are added. Don't run them on Lodestar's folders.");
     render();
     renderAct();
     renderRestart();

@@ -84,6 +84,8 @@ var LANGS = {
       'Primer arranque: revisa los Ajustes y pulsa Guardar antes de añadir los juegos existentes. No se registra nada automáticamente hasta que guardes.',
     'System database flagged as damaged: do not keep registering; restart/recover before continuing':
       'Base del sistema marcada como dañada: no sigas registrando; reinicia/recupera antes de continuar',
+    "itemzflow is installed. Its game scan or database repair can corrupt the console's game database while Lodestar games are added. Don't run them on Lodestar's folders.":
+      'itemzflow está instalado. Su escaneo de juegos o la reparación de la base de datos pueden corromper la base de datos de juegos de la consola mientras haya juegos de Lodestar. No los uses sobre las carpetas de Lodestar.',
     'Language': 'Idioma',
     'Retry restore': 'Reintentar restauración',
     'Restore original files': 'Restaurar archivos originales',

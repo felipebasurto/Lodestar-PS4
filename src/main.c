@@ -59,6 +59,7 @@
 #include "dlcvec.h"
 #include "durable.h"
 #include "inventory.h"
+#include "itemzflow.h"
 #include "links.h"
 #include "update.h"
 #include "fw.h"
@@ -374,8 +375,17 @@ static void notify_v(notify_kind_t kind, int record, int popup, const char *fmt,
             g_nnotices++;
         pthread_mutex_unlock(&g_notice_mu);
     }
-    if (popup)
-        sceKernelSendNotificationRequest(0, &req, sizeof(req), 0);
+    if (popup) {
+        int rc = sceKernelSendNotificationRequest(0, &req, sizeof(req), 0);
+        static int first_logged;
+        if (!first_logged) {
+            first_logged = 1;
+            printf("[notify] first popup rc=0x%08x\n", (unsigned)rc);
+        }
+        if (rc) /* the PIN of notify_secret (record=0) is never written to the log */
+            printf(record ? "[notify] popup failed (rc=0x%08x): %s\n" : "[notify] popup failed (rc=0x%08x)\n",
+                   (unsigned)rc, req.message);
+    }
 }
 
 static void notify_kind(notify_kind_t kind, const char *fmt, ...) __attribute__((format(printf, 2, 3)));
@@ -480,6 +490,22 @@ static int dbguard_halt_active(void) {
                        "Base del sistema marcada como dañada: no sigas registrando; reinicia/recupera antes de continuar"));
     }
     return corrupt;
+}
+
+/* PANEL-17: read-only itemzflow detection shared by scans and the panel API. itemzflow's
+ * game scan or database repair may corrupt the system database while games registered by
+ * Lodestar are present (a user report; the cause is not confirmed on a console).
+ * One log line per payload run; never a popup. */
+static int g_itemzflow, g_itemzflow_logged;
+
+static void itemzflow_update(void) {
+    int present = itemzflow_present(db_confirms_registered(ITEMZFLOW_TID), "/user/app");
+    if (present && !g_itemzflow_logged) {
+        g_itemzflow_logged = 1;
+        printf("[main] itemzflow is installed: its game scan or database repair can corrupt the "
+               "console's game database while Lodestar games are added; do not run them on Lodestar's folders\n");
+    }
+    __atomic_store_n(&g_itemzflow, present, __ATOMIC_RELEASE);
 }
 
 /* P4N-32: read-only PS4Mount coexistence snapshot shared by scans, notices, and panel API. */
@@ -5430,6 +5456,7 @@ static int scan_all(int hard) {
     static int seen[NROOTS], first = 1;
     char root[PATH_MAX];
     coexist_publish();
+    itemzflow_update();
     if (dbguard_halt_active()) {
         if (user_app_masked())
             unmask_leftover();
@@ -6255,7 +6282,7 @@ static void app_status_state_json(buf_t *out) {
     buf_printf(out, "\"setup\":%s,\"db_corrupt\":%s,\"db_corrupt_reason\":",
                setup_active() ? "true" : "false", corrupt ? "true" : "false");
     json_str(out, corrupt_reason);
-    buf_put(out, ",", 1);
+    buf_printf(out, ",\"itemzflow\":%s,", __atomic_load_n(&g_itemzflow, __ATOMIC_ACQUIRE) ? "true" : "false");
     coexist_json(out);
     buf_put(out, ",", 1);
     activity_json(out);
@@ -6308,7 +6335,7 @@ void app_games_json(buf_t *out) {
     buf_printf(out, "{\"lang\":\"%s\",\"setup\":%s,\"db_corrupt\":%s,\"db_corrupt_reason\":",
                lang_tag(lang_current()), setup_active() ? "true" : "false", corrupt ? "true" : "false");
     json_str(out, corrupt_reason);
-    buf_put(out, ",", 1);
+    buf_printf(out, ",\"itemzflow\":%s,", __atomic_load_n(&g_itemzflow, __ATOMIC_ACQUIRE) ? "true" : "false");
     coexist_json(out);
     buf_printf(out, ",\"version\":");
     json_str(out, VERSION);
@@ -8985,10 +9012,14 @@ static void notify_running(void) {
         notify(TR(VERSION " ready · Open the app or %s", VERSION " listo · Abre la app o %s"), panel_url(url, sizeof(url)));
     else if (g_reg_mode == REG_ALL)
         notify_kind(NOTIFY_WARN, "%s", TR(VERSION " running (panel unavailable)", VERSION " en marcha (panel no disponible)"));
-    else if (g_reg_mode == REG_TITLEDIR)
+    else if (g_reg_mode == REG_TITLEDIR && g_web >= 0)
         notify(TR(VERSION " running (firmware %s: games are added one at a time). Panel at %s",
                   VERSION " en marcha (firmware %s: los juegos se añaden de uno en uno). Panel en %s"),
                g_fw_text, panel_url(url, sizeof(url)));
+    else if (g_reg_mode == REG_TITLEDIR)
+        notify_kind(NOTIFY_WARN, TR(VERSION " running (firmware %s: games are added one at a time, panel unavailable)",
+                                    VERSION " en marcha (firmware %s: los juegos se añaden de uno en uno, panel no disponible)"),
+                    g_fw_text);
     else
         notify_kind(NOTIFY_WARN, TR(VERSION ": firmware %s is not supported yet. To protect the system database, no games are added.",
                   VERSION ": el firmware %s aún no es compatible. Para proteger la base de datos del sistema, no se "
@@ -9011,6 +9042,11 @@ int main(void) {
      * stays as it was. */
     log_start(STATE_DIR "/log.txt");
     setvbuf(stdout, NULL, _IOLBF, 0);
+    /* The first popup comes before any mount-table work: a hang or crash in
+     * unmask_leftover/protect_game_mounts is then distinguishable from a payload that
+     * never started, and its logged rc proves the notification channel itself. */
+    apply_lang();
+    notify("%s", TR(VERSION " starting…", VERSION " arrancando…"));
     dbguard_init(&g_dbguard, DBGUARD_MMS_DIR);
     user_service_init_t us_init = {0x2BC};
     int us_rc = sceUserServiceInitialize(&us_init);
@@ -9056,6 +9092,8 @@ int main(void) {
     char upd_running[PATH_MAX];
     update_configure(payload_file(upd_running, sizeof(upd_running)), INSTALL_DIR, update_install_pkg);
     g_web = web_listen();
+    if (g_web < 0)
+        printf("[main] web panel unavailable\n");
     links_begin();
     notify_running();
     notify_panel_pin();

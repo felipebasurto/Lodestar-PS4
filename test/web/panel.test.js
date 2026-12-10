@@ -38,6 +38,7 @@ let NOTICES = []; // GET /api/games notices
 let ACTIVITY = { busy: false, phase: '', drive: '', title: '', title_id: '', done: 0, total: 0, group: 0, groups: 0, dlc_pending: [] };
 let DB_CORRUPT = false;
 let DB_CORRUPT_REASON = '';
+let ITEMZFLOW = false;
 let COEXIST = { ps4mount_installed: false, ps4mount_autorun: false, ps4mount_state: false, auto_register_blocked: false, reasons: [] };
 const STORAGE = { free: 2.5e10, total: 8e10, games: 2, items: [{ id: 'install', bytes: 3e8 }, { id: 'log', bytes: 2097152 }, { id: 'appmeta', bytes: 5e5 }] }; // GET /api/storage
 const DESTS = { dests: [{ id: 'usb0', label: 'usb0', folder: '/mnt/usb0/PS4Mount', free: 5e11, fits: true }] };
@@ -52,7 +53,7 @@ function reply(url) {
   if (url.startsWith('/api/check?')) return { ok: true, kind: 'game', dests: DESTS.dests };
   return url.indexOf('/api/log') === 0 ? { log: 'a\nb' } : url.indexOf('/api/config') === 0 ? CFG :
     url.indexOf('/api/games') === 0 ? { version: GAMES_VERSION, lang: REPLY_LANG, db_corrupt: DB_CORRUPT,
-      db_corrupt_reason: DB_CORRUPT_REASON, coexist: COEXIST, games: GAMES, drives: DRIVES,
+      db_corrupt_reason: DB_CORRUPT_REASON, itemzflow: ITEMZFLOW, coexist: COEXIST, games: GAMES, drives: DRIVES,
       notices: NOTICES, activity: ACTIVITY, dlc_mode: CFG.dlc_mode || 'external' } : { ok: true, message: 'ok ' + url };
 }
 const tick = () => new Promise(r => setTimeout(r, 30));
@@ -991,6 +992,34 @@ function tKeys(file) {
   await tick();
   ok(d.getElementById('dbcorrupt-banner').hidden === true, 'DB corruption banner stays hidden when healthy');
   ok(d.getElementById('coexist-banner').hidden === true, 'coexistence banner stays hidden when PS4Mount is absent');
+  ok(d.getElementById('itemzflow-banner').hidden === true, 'itemzflow banner stays hidden when itemzflow is absent');
+
+  // --- PANEL-17: itemzflow warning in both panels (EN + ES)
+  ITEMZFLOW = true;
+  REPLY_LANG = 'en';
+  p = page('index.html', { dialog: true }); ({ w, d, reqs } = p);
+  await tick();
+  ok(d.getElementById('itemzflow-banner').hidden === false &&
+    d.getElementById('izf-main').textContent.includes("itemzflow is installed. Its game scan or database repair can corrupt the console's game database while Lodestar games are added"),
+    'modern panel shows the English itemzflow warning (PANEL-17)');
+  p = page('legacy.html', {}); ({ w, d, reqs } = p);
+  await tick();
+  ok(d.getElementById('itemzflow-banner').style.display === 'block' &&
+    d.getElementById('izf-main').textContent.includes("itemzflow is installed. Its game scan or database repair can corrupt the console's game database while Lodestar games are added"),
+    'legacy panel shows the English itemzflow warning (PANEL-17)');
+  REPLY_LANG = 'es';
+  p = page('index.html', { dialog: true }); ({ w, d, reqs } = p);
+  await tick();
+  ok(d.getElementById('itemzflow-banner').hidden === false &&
+    d.getElementById('izf-main').textContent.includes('itemzflow está instalado. Su escaneo de juegos o la reparación de la base de datos pueden corromper la base de datos de juegos de la consola'),
+    'modern panel shows the Spanish itemzflow warning (PANEL-17)');
+  p = page('legacy.html', {}); ({ w, d, reqs } = p);
+  await tick();
+  ok(d.getElementById('itemzflow-banner').style.display === 'block' &&
+    d.getElementById('izf-main').textContent.includes('itemzflow está instalado. Su escaneo de juegos o la reparación de la base de datos pueden corromper la base de datos de juegos de la consola'),
+    'legacy panel shows the Spanish itemzflow warning (PANEL-17)');
+  ITEMZFLOW = false;
+  REPLY_LANG = undefined;
 
   // --- PANEL-13: PS4Mount coexistence banner in both panels (EN + ES)
   COEXIST = { ps4mount_installed: true, ps4mount_autorun: true, ps4mount_state: true, auto_register_blocked: true, reasons: ['payload', 'autorun'] };
