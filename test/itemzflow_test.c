@@ -5,6 +5,7 @@
  * Run with: bash test/run.sh */
 #include "itemzflow.h"
 
+#include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -49,10 +50,10 @@ int main(void) {
     /* a regular file of that name is not an installed app folder */
     if (rmdir(tid_dir))
         return 2;
-    FILE *f = fopen(tid_file, "wb");
-    if (!f)
+    int fd = open(tid_file, O_WRONLY | O_CREAT | O_EXCL, 0600);
+    if (fd < 0)
         return 2;
-    fclose(f);
+    close(fd);
     if (rename(tid_file, tid_dir))
         return 2;
     CHECK(!itemzflow_present(0, user_app), "a regular file named ITEM00001 does not count");
