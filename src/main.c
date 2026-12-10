@@ -373,8 +373,17 @@ static void notify_v(notify_kind_t kind, int record, int popup, const char *fmt,
             g_nnotices++;
         pthread_mutex_unlock(&g_notice_mu);
     }
-    if (popup)
-        sceKernelSendNotificationRequest(0, &req, sizeof(req), 0);
+    if (popup) {
+        int rc = sceKernelSendNotificationRequest(0, &req, sizeof(req), 0);
+        static int first_logged;
+        if (!first_logged) {
+            first_logged = 1;
+            printf("[notify] first popup rc=0x%08x\n", (unsigned)rc);
+        }
+        if (rc) /* the PIN of notify_secret (record=0) is never written to the log */
+            printf(record ? "[notify] popup failed (rc=0x%08x): %s\n" : "[notify] popup failed (rc=0x%08x)\n",
+                   (unsigned)rc, req.message);
+    }
 }
 
 static void notify_kind(notify_kind_t kind, const char *fmt, ...) __attribute__((format(printf, 2, 3)));
@@ -8975,10 +8984,14 @@ static void notify_running(void) {
         notify(TR(VERSION " ready · Open the app or %s", VERSION " listo · Abre la app o %s"), panel_url(url, sizeof(url)));
     else if (g_reg_mode == REG_ALL)
         notify_kind(NOTIFY_WARN, "%s", TR(VERSION " running (panel unavailable)", VERSION " en marcha (panel no disponible)"));
-    else if (g_reg_mode == REG_TITLEDIR)
+    else if (g_reg_mode == REG_TITLEDIR && g_web >= 0)
         notify(TR(VERSION " running (firmware %s: games are added one at a time). Panel at %s",
                   VERSION " en marcha (firmware %s: los juegos se añaden de uno en uno). Panel en %s"),
                g_fw_text, panel_url(url, sizeof(url)));
+    else if (g_reg_mode == REG_TITLEDIR)
+        notify_kind(NOTIFY_WARN, TR(VERSION " running (firmware %s: games are added one at a time, panel unavailable)",
+                                    VERSION " en marcha (firmware %s: los juegos se añaden de uno en uno, panel no disponible)"),
+                    g_fw_text);
     else
         notify_kind(NOTIFY_WARN, TR(VERSION ": firmware %s is not supported yet. To protect the system database, no games are added.",
                   VERSION ": el firmware %s aún no es compatible. Para proteger la base de datos del sistema, no se "
@@ -9001,6 +9014,11 @@ int main(void) {
      * stays as it was. */
     log_start(STATE_DIR "/log.txt");
     setvbuf(stdout, NULL, _IOLBF, 0);
+    /* The first popup comes before any mount-table work: a hang or crash in
+     * unmask_leftover/protect_game_mounts is then distinguishable from a payload that
+     * never started, and its logged rc proves the notification channel itself. */
+    apply_lang();
+    notify("%s", TR(VERSION " starting…", VERSION " arrancando…"));
     dbguard_init(&g_dbguard, DBGUARD_MMS_DIR);
     user_service_init_t us_init = {0x2BC};
     int us_rc = sceUserServiceInitialize(&us_init);
@@ -9043,6 +9061,8 @@ int main(void) {
     check_temp_cleanup();
     web_status_provider(app_status_state_json);
     g_web = web_listen();
+    if (g_web < 0)
+        printf("[main] web panel unavailable\n");
     links_begin();
     notify_running();
     notify_panel_pin();
