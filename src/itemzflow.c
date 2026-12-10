@@ -1,8 +1,8 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later
  * Copyright (C) 2026 gasb07
- * Read-only itemzflow detection (PANEL-17): a scan or database repair of itemzflow writes
- * the system database directly, which the console flags as corrupted while games registered
- * by Lodestar are present. Never writes, locks or deletes anything. */
+ * Read-only itemzflow detection (PANEL-17). A user report says a scan or database repair of
+ * itemzflow can corrupt the system database while games registered by Lodestar are present;
+ * the cause is not confirmed on a console. Never writes, locks or deletes anything. */
 #include "itemzflow.h"
 
 #include <limits.h>

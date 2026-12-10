@@ -492,9 +492,9 @@ static int dbguard_halt_active(void) {
 }
 
 /* PANEL-17: read-only itemzflow detection shared by scans and the panel API. itemzflow's
- * game scan or database repair writes the system database directly, which the console flags
- * as corrupted while games registered by Lodestar are present. One log line per payload run;
- * never a popup. */
+ * game scan or database repair may corrupt the system database while games registered by
+ * Lodestar are present (a user report; the cause is not confirmed on a console).
+ * One log line per payload run; never a popup. */
 static int g_itemzflow, g_itemzflow_logged;
 
 static void itemzflow_update(void) {
