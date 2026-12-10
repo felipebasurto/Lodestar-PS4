@@ -124,6 +124,10 @@ echo "== PS4Mount coexistence guard (P4N-32, REG-12)"
 $CC $FLAGS -o "$B/env_test" test/env_test.c src/coexist.c src/autorun.c src/build.c src/crypto.c src/mem.c
 "$B/env_test"
 
+echo "== itemzflow detection (PANEL-17)"
+$CC $FLAGS -o "$B/itemzflow_test" test/itemzflow_test.c src/itemzflow.c
+"$B/itemzflow_test"
+
 echo "== web panel server"
 $CC $FLAGS -DPANEL_PIN_HOST_TEST -Itest -o "$B/http_test" test/http_test.c test/stubs.c src/web.c src/pinauth.c src/lang.c src/build.c src/mem.c src/crypto.c -lpthread
 "$B/http_test"

@@ -59,6 +59,7 @@
 #include "dlcvec.h"
 #include "durable.h"
 #include "inventory.h"
+#include "itemzflow.h"
 #include "links.h"
 #include "fw.h"
 #include "https.h"
@@ -479,6 +480,22 @@ static int dbguard_halt_active(void) {
                        "Base del sistema marcada como dañada: no sigas registrando; reinicia/recupera antes de continuar"));
     }
     return corrupt;
+}
+
+/* PANEL-17: read-only itemzflow detection shared by scans and the panel API. itemzflow's
+ * game scan or database repair writes the system database directly, which the console flags
+ * as corrupted while games registered by Lodestar are present. One log line per payload run;
+ * never a popup. */
+static int g_itemzflow, g_itemzflow_logged;
+
+static void itemzflow_update(void) {
+    int present = itemzflow_present(db_confirms_registered(ITEMZFLOW_TID), "/user/app");
+    if (present && !g_itemzflow_logged) {
+        g_itemzflow_logged = 1;
+        printf("[main] itemzflow is installed: its game scan or database repair can corrupt the "
+               "console's game database while Lodestar games are added; do not run them on Lodestar's folders\n");
+    }
+    __atomic_store_n(&g_itemzflow, present, __ATOMIC_RELEASE);
 }
 
 /* P4N-32: read-only PS4Mount coexistence snapshot shared by scans, notices, and panel API. */
@@ -5429,6 +5446,7 @@ static int scan_all(int hard) {
     static int seen[NROOTS], first = 1;
     char root[PATH_MAX];
     coexist_publish();
+    itemzflow_update();
     if (dbguard_halt_active()) {
         if (user_app_masked())
             unmask_leftover();
@@ -6254,7 +6272,7 @@ static void app_status_state_json(buf_t *out) {
     buf_printf(out, "\"setup\":%s,\"db_corrupt\":%s,\"db_corrupt_reason\":",
                setup_active() ? "true" : "false", corrupt ? "true" : "false");
     json_str(out, corrupt_reason);
-    buf_put(out, ",", 1);
+    buf_printf(out, ",\"itemzflow\":%s,", __atomic_load_n(&g_itemzflow, __ATOMIC_ACQUIRE) ? "true" : "false");
     coexist_json(out);
     buf_put(out, ",", 1);
     activity_json(out);
@@ -6307,7 +6325,7 @@ void app_games_json(buf_t *out) {
     buf_printf(out, "{\"lang\":\"%s\",\"setup\":%s,\"db_corrupt\":%s,\"db_corrupt_reason\":",
                lang_tag(lang_current()), setup_active() ? "true" : "false", corrupt ? "true" : "false");
     json_str(out, corrupt_reason);
-    buf_put(out, ",", 1);
+    buf_printf(out, ",\"itemzflow\":%s,", __atomic_load_n(&g_itemzflow, __ATOMIC_ACQUIRE) ? "true" : "false");
     coexist_json(out);
     buf_printf(out, ",\"version\":");
     json_str(out, VERSION);
