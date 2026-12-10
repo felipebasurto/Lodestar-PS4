@@ -237,10 +237,14 @@ static char g_api[256], g_prefix[300], g_base[256];
 static int g_pkg_queued, g_pkg_busy;
 
 static void write_file(const char *path, const void *p, size_t n) {
-    FILE *f = fopen(path, "wb");
+    /* 0644, as update.c creates its files (fopen would be 0666) */
+    int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    FILE *f = fd < 0 ? NULL : fdopen(fd, "wb");
     if (f) {
         fwrite(p, 1, n, f);
         fclose(f);
+    } else if (fd >= 0) {
+        close(fd);
     }
 }
 
@@ -311,6 +315,13 @@ static int install_stub(const char *path) {
 }
 
 int main(void) {
+    /* UPDATE-3: a download never goes from https to http (http to http is the test server's) */
+    CHECK(update_redirect_ok("https://github.com/a", "https://objects.githubusercontent.com/b"), "https to https is followed");
+    CHECK(update_redirect_ok("http://127.0.0.1/a", "http://127.0.0.1/b"), "http to http is followed");
+    CHECK(update_redirect_ok("http://127.0.0.1/a", "https://github.com/b"), "http to https is followed");
+    CHECK(!update_redirect_ok("https://github.com/a", "http://evil.example/b"), "https to http is refused");
+    CHECK(!update_redirect_ok("https://github.com/a", "ftp://x/b"), "a redirect to something that is not a web address is refused");
+
     make_fixtures();
     start_server();
     snprintf(g_base, sizeof(g_base), "http://127.0.0.1:%d", g_port);

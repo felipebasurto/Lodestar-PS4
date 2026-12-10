@@ -35,11 +35,13 @@ Source: user request 2026-12-10 (3.1.1 vs 3.2.0-rc1; rc vs stable).
 
 ### UPDATE-3: only the release's own files, and only with a checksum
 Each asset URL must start with `https://github.com/felipebasurto/Lodestar-PS4/releases/download/`
-(the test server uses its own prefix through the parameter). A release that is newer but lacks
+(the test server uses its own prefix through the parameter). A redirect of a download may not lead
+from `https://` to `http://`: the bytes of the file are checked by SHA-256, but an https address
+is not sent over plain HTTP to be read or replaced on the way. A release that is newer but lacks
 `lodestar-ps4.bin` or `SHA256SUMS` is not offered. The checksum is the line for the file's exact name
 in `SHA256SUMS` (a name is matched whole; `*name` and `  name` both count).
 Check: test. Test: `test/update_test.c` (the asset refused elsewhere, the name matched whole, the
-release without checksums refused, the missing line).
+release without checksums refused, the missing line, a redirect from https to http refused).
 Source: user request 2026-12-10 (no checksum means abort).
 
 ### UPDATE-4: the new payload goes where the running one is

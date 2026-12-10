@@ -40,6 +40,11 @@ int update_release_parse(const char *json, size_t len, const char *dl_prefix, up
  * 0 when found, -1 when the name has no line. */
 int update_sums_find(const char *text, size_t len, const char *name, uint8_t out[32]);
 
+/* Whether a download at from may be redirected to to: an https address to another https one,
+ * or an http one to http (the test server). Never https to http (UPDATE-3). 1 when allowed,
+ * 0 otherwise (also when to is not a web address). */
+int update_redirect_ok(const char *from, const char *to);
+
 /* SHA-256 and size of a file. -1 on error. */
 int update_file_sha256(const char *path, uint8_t out[32], uint64_t *size);
 

@@ -401,6 +401,12 @@ static void mem_reset(void *ctx) {
     ((mem_sink_t *)ctx)->len = 0;
 }
 
+int update_redirect_ok(const char *from, const char *to) {
+    if (!strncmp(to, "https://", 8))
+        return 1;
+    return strncmp(from, "https://", 8) && !strncmp(to, "http://", 7);
+}
+
 /* GET url, following its redirects; the body of the last answer goes to sink. url is updated
  * to the last address. 0 when an answer arrived (status tells which), -1 otherwise. */
 static int get_follow(char *url, size_t un, http_sink_t sink, void *ctx, void (*reset)(void *), int *status, char *err, size_t n) {
@@ -425,8 +431,8 @@ static int get_follow(char *url, size_t un, http_sink_t sink, void *ctx, void (*
         http_resp_free(&r);
         if (!redirect)
             return 0;
-        if (strncmp(next, "https://", 8) && strncmp(next, "http://", 7)) {
-            snprintf(err, n, "%s", TR("a redirect to something that is not a web address", "una redirección a algo que no es una dirección web"));
+        if (!update_redirect_ok(url, next)) {
+            snprintf(err, n, "%s", TR("a redirect to an address that is not allowed", "una redirección a una dirección no permitida"));
             return -1;
         }
         snprintf(url, un, "%s", next);
@@ -460,8 +466,12 @@ static int install_file(const char *url, uint64_t want_size, const uint8_t want[
     snprintf(part, sizeof(part), "%s.part", dst);
     snprintf(u, sizeof(u), "%s", url);
     unlink(part);
-    FILE *f = fopen(part, "wb");
+    /* created 0644, not fopen's 0666: the file is world-readable, never world-writable */
+    int fd = open(part, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    FILE *f = fd < 0 ? NULL : fdopen(fd, "wb");
     if (!f) {
+        if (fd >= 0)
+            close(fd);
         snprintf(err, n, TR("could not write the new file (%s)", "no se pudo escribir el archivo nuevo (%s)"), strerror(errno));
         return -1;
     }
