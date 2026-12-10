@@ -203,5 +203,21 @@ grep -n 'clock_gettime(CLOCK_MONOTONIC' panel-app/*.c &&
 grep -q -- '-DPANEL_PS4' panel-app/build.sh ||
     rule "panel-app/build.sh must pass -DPANEL_PS4 so clock.h uses sceKernelGetProcessTime() on PS4 (PANEL-14)"
 
+# UPDATE-1: an update step starts only from the panel's POST route (web.c); the GitHub address is
+# written once, in update.h. Nothing else checks GitHub or installs a release.
+grep -nE '\bupdate_(start_(check|bin|app)|check_run|bin_run|app_run)\(' "${SRC[@]}" | grep -vE '^src/(update|web)\.[ch]:' &&
+    rule "an update step started outside the panel's POST route (UPDATE-1)"
+grep -n 'api\.github\.com' "${SRC[@]}" | grep -v '^src/update\.h:' &&
+    rule "the GitHub API address outside src/update.h (UPDATE-1)"
+
+# Every source is linked into the payload. A source left off build.sh's link line still compiles
+# on the host and in sdkcheck; only the console build fails, at the link (update.c was left off
+# in the first version of the update feature). There are no host-only sources: an exception
+# would be listed here.
+link=$(awk '/-o build\/lodestar-ps4\.elf/ {on = 1} on {print} on && !/\\$/ {exit}' build.sh)
+for f in src/*.c; do
+    grep -qF -- "$f" <<<"$link" || rule "$f is not on build.sh's link line: the payload would not link"
+done
+
 [ $fail = 0 ] && echo "policy: all rules hold"
 exit $fail

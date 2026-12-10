@@ -22,6 +22,7 @@
 #include <unistd.h>
 
 #include "links.h"
+#include "update.h"
 #include "page_data.h"
 #include "lang.h"
 #include "mem.h"
@@ -331,6 +332,11 @@ int web_route_worker_safe(const char *path, int post) {
             return 1;
         if (post && !strcmp(path, "/api/stop"))
             return 1;
+        /* update.c has its own lock, and its installs run on their own threads */
+        if (!post && !strcmp(path, "/api/update"))
+            return 1;
+        if (post && !strncmp(path, "/api/update/", 12))
+            return 1;
         return 0;
     }
     return 1; /* pages and unknown paths: static data or the fixed 404 */
@@ -410,6 +416,10 @@ static const agent_endpoint_t k_agent_endpoints[] = {
     {"POST", "/api/links/cancel", "cancel a link download and delete its partial files", 1},
     {"POST", "/api/links/retry", "retry a failed link download", 1},
     {"POST", "/api/app/close", "close the panel app", 1},
+    {"GET", "/api/update", "update state of the last check and install (no network request)", 0},
+    {"POST", "/api/update/check", "check GitHub's latest release (the only network request of updates)", 1},
+    {"POST", "/api/update/bin", "install lodestar-ps4.bin of the checked release over the payload file", 1},
+    {"POST", "/api/update/app", "download the checked release's panel app and queue it for the installer", 1},
     {"POST", "/api/stop", "stop the payload", 1},
 };
 
@@ -932,6 +942,30 @@ static void password_header(const char *req, char *out, size_t n) {
     }
 }
 
+/* POST /api/update/<check|bin|app>: each starts its work on a thread (update.c allows one at a
+ * time); the panel follows the state in GET /api/update. Nothing here runs unless the panel asks. */
+static void update_action(int fd, const char *path) {
+    char msg[384] = "";
+    int rc;
+    if (!strcmp(path, "/api/update/check")) {
+        rc = update_start_check(msg, sizeof(msg));
+        if (!rc)
+            snprintf(msg, sizeof(msg), "%s", TR("Checking GitHub for a newer release", "Comprobando en GitHub si hay una versión nueva"));
+    } else if (!strcmp(path, "/api/update/bin")) {
+        rc = update_start_bin(msg, sizeof(msg));
+        if (!rc)
+            snprintf(msg, sizeof(msg), "%s", TR("Downloading the update", "Descargando la actualización"));
+    } else if (!strcmp(path, "/api/update/app")) {
+        rc = update_start_app(msg, sizeof(msg));
+        if (!rc)
+            snprintf(msg, sizeof(msg), "%s", TR("Downloading the panel app", "Descargando la app del panel"));
+    } else {
+        reply(fd, "404 Not Found", "text/plain", "not found\n", 10);
+        return;
+    }
+    json_msg(fd, !rc, msg);
+}
+
 /* The pasted links of /api/links/add: at most this much text. */
 #define LINKS_TEXT_MAX (1u << 20)
 
@@ -1311,6 +1345,13 @@ static void web_dispatch(int fd, web_req_t *r, int slot) {
         links_status_json(&b);
         reply(fd, "200 OK", "application/json; charset=utf-8", b.data, b.len);
         buf_free(&b);
+    } else if (!post && !strcmp(path, "/api/update")) {
+        buf_t b = {0};
+        update_status_json(&b);
+        reply(fd, "200 OK", "application/json; charset=utf-8", b.data, b.len);
+        buf_free(&b);
+    } else if (post && !strncmp(path, "/api/update/", 12)) {
+        update_action(fd, path);
     } else if (post && !strncmp(path, "/api/links/", 11)) {
         pthread_mutex_lock(&g_links_action_mu);
         links_action(fd, req, path, body, have, length, deadline);

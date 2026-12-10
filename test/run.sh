@@ -179,6 +179,11 @@ python3 -I test/driveaudit_test.py
 echo "== exFAT offline extent mapper (tools/exfatmap.py)"
 python3 -I test/exfatmap_test.py
 
+echo "== updates from GitHub releases (UPDATE-1..6)"
+$CC $FLAGS $BRF $LAF -Itest -o "$B/update_test" test/update_test.c src/update.c src/https.c src/json.c src/lang.c src/build.c \
+    src/mem.c src/crypto.c src/la_alloc.c "$BR/libbearssl.a" "$LA/libarchive.a" -lpthread
+"$B/update_test"
+
 echo "== downloads from links"
 $CC $FLAGS $BRF $LAF -Itest -o "$B/links_test" test/links_test.c src/links.c src/pinauth.c src/rar5dec.c src/https.c src/json.c src/lang.c src/build.c src/mem.c \
     src/crypto.c src/check.c src/pkg.c src/la_alloc.c "$BR/libbearssl.a" "$LA/libarchive.a" -lpthread

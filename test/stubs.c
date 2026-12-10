@@ -127,3 +127,10 @@ int links_retry(int id, const char *password, char *msg, size_t n) {
     snprintf(arg, sizeof(arg), "%d|%s", id, password ? password : "");
     return record("links_retry", arg, msg, n);
 }
+
+/* update.c is not linked into the web tests (its own test covers it): the routes record their
+ * calls, the state reads as idle. */
+int update_start_check(char *msg, size_t cap) { return record("update-check", "", msg, cap); }
+int update_start_bin(char *msg, size_t cap) { return record("update-bin", "", msg, cap); }
+int update_start_app(char *msg, size_t cap) { return record("update-app", "", msg, cap); }
+void update_status_json(buf_t *out) { buf_printf(out, "{\"state\":\"idle\"}"); }
