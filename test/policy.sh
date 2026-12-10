@@ -203,5 +203,14 @@ grep -nE '\bupdate_(start_(check|bin|app)|check_run|bin_run|app_run)\(' "${SRC[@
 grep -n 'api\.github\.com' "${SRC[@]}" | grep -v '^src/update\.h:' &&
     rule "the GitHub API address outside src/update.h (UPDATE-1)"
 
+# Every source is linked into the payload. A source left off build.sh's link line still compiles
+# on the host and in sdkcheck; only the console build fails, at the link (update.c was left off
+# in the first version of the update feature). There are no host-only sources: an exception
+# would be listed here.
+link=$(awk '/-o build\/lodestar-ps4\.elf/ {on = 1} on {print} on && !/\\$/ {exit}' build.sh)
+for f in src/*.c; do
+    grep -qF -- "$f" <<<"$link" || rule "$f is not on build.sh's link line: the payload would not link"
+done
+
 [ $fail = 0 ] && echo "policy: all rules hold"
 exit $fail
