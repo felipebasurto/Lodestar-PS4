@@ -96,6 +96,13 @@ PY
 # (a bare "%s" passes a text made with TR elsewhere).
 grep -nE '\bnotify\("' src/main.c | grep -vE 'notify\("%s(: %s)?"' && rule "a notification without TR(): it would show in English on a Spanish console"
 
+# The startup popup must come before the mount-table work in main(): a hang in
+# protect_game_mounts/unmask_leftover is otherwise indistinguishable from a payload that
+# never started ("Payload launched successfully", then nothing).
+awk '/^int main\(void\)/ {inm=1} inm && /starting…/ && !pop {pop=FNR} inm && /^    protect_game_mounts\(\);/ && !pg {pg=FNR}
+     END {exit !(pop && pg && pop < pg)}' src/main.c ||
+    rule "the starting popup in main() must come before protect_game_mounts()"
+
 # The system cuts a pkg path at 95 bytes (96-byte buffers in app.json, the playgo records
 # and the BGFT task): every path handed to it goes through pkg_url(), which hands a short
 # link instead when the pkg's own path does not fit (shortpath.h).
