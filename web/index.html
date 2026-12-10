@@ -153,6 +153,8 @@ form.settings .row.start{justify-content:flex-start}
 form.settings fieldset{border:1px solid var(--line);padding:16px;display:flex;flex-direction:column;gap:12px;background:rgba(0,0,0,.28)}
 form.settings legend{font-weight:700;padding:0 8px;color:var(--accent);font-size:19px;}
 form.settings input.num{width:6em}
+#upd-box .upd-line{font-weight:600}
+#upd-box .linkish{align-self:center;color:var(--accent)}
 .picker{width:100%;border-collapse:collapse;font-size:16px}
 .picker th,.picker td{border-bottom:1px solid var(--line);padding:8px 6px;text-align:left;vertical-align:top}
 .picker th{color:var(--muted)}
@@ -323,6 +325,19 @@ form.settings input.num{width:6em}
       <button type="button" id="s-pick">Restore the files of chosen games</button>
       <button type="button" id="s-forget">Use restored pkgs again</button>
     </div>
+  </fieldset>
+  <fieldset id="upd-box"><legend>Lodestar updates</legend>
+    <div class="upd-line" id="upd-state" role="status" aria-live="polite">Not checked yet.</div>
+    <div class="row start">
+      <button type="button" id="upd-check">Check for updates</button>
+      <a id="upd-page" class="linkish" target="_blank" rel="noopener" hidden>Release notes</a>
+      <button type="button" class="primary" id="upd-bin" hidden>Update</button>
+    </div>
+    <div class="upd-app" id="upd-app" hidden>
+      <span class="hint" id="upd-app-text"></span>
+      <div class="row start"><button type="button" id="upd-app-go">Install the panel app</button></div>
+    </div>
+    <span class="hint">Nothing is checked on its own. Check for updates contacts github.com and nothing else. The new payload replaces the old one only after its SHA-256 matches the release's SHA256SUMS.</span>
   </fieldset>
   <div class="row"><button type="button" id="s-cancel">Cancel</button><button class="primary" type="submit">Save</button></div>
 </form></dialog>
@@ -856,6 +871,7 @@ $('settingsbtn').onclick = function () {
     for (var i = 0; i < spans.length; i++) spans[i].textContent = maxRestore;
     $('setdlg').showModal();
     renderStorageBox();
+    updPoll();
   }).catch(function (e) { toast(t('Could not read the settings: {0}', e.message)); });
 };
 $('s-batch').onchange = function () { $('s-size').disabled = !this.checked; };
@@ -863,6 +879,61 @@ $('s-batch').onchange = function () { $('s-size').disabled = !this.checked; };
 function dlcFields() { $('s-dlcbig-row').hidden = $('s-dlc-mode').value !== 'internal'; }
 $('s-dlc-mode').onchange = dlcFields;
 $('s-cancel').onclick = function () { $('setdlg').close(); };
+
+/* Lodestar updates (specs/updates.md). Nothing is checked on its own: GET /api/update only reads
+ * what the payload kept, and a check or an install starts when the user presses its button. */
+var updTimer = 0;
+function updMb(bytes) { return Math.round(bytes / 1048576 * 10) / 10; }
+function updPoll() {
+  clearTimeout(updTimer);
+  api('/api/update').then(function (s) {
+    updShow(s);
+    if (s.state === 'checking' || s.state === 'installing' || (s.app && s.app.state === 'installing'))
+      updTimer = setTimeout(updPoll, 700);
+  }).catch(function (e) { $('upd-state').textContent = t('Could not read the update state: {0}', e.message); });
+}
+function updShow(s) {
+  var text;
+  switch (s.state) {
+    case 'checking': text = t('Checking…'); break;
+    case 'current': text = t("You're up to date") + ' (' + s.version.replace(/^Lodestar /, '') + ')'; break;
+    case 'available': text = t('Version {0} available', s.latest); break;
+    case 'installing': text = s.progress.total ?
+      t('Downloading… {0} of {1} MB', updMb(s.progress.done), updMb(s.progress.total)) : t('Downloading…'); break;
+    case 'updated': text = t('Updated to {0}. Restart the console (or reload the payload) to use it', s.latest); break;
+    case 'error': text = t('Error: {0}', s.message); break;
+    default: text = t('Not checked yet.');
+  }
+  $('upd-state').textContent = text;
+  var busy = s.state === 'checking' || s.state === 'installing';
+  $('upd-check').disabled = busy;
+  $('upd-page').hidden = !(s.release_url && (s.state === 'available' || s.state === 'updated' || s.state === 'current'));
+  $('upd-page').href = s.release_url || '#';
+  $('upd-page').textContent = t('Release notes');
+  $('upd-bin').hidden = s.state !== 'available';
+  $('upd-bin').disabled = busy;
+  $('upd-bin').textContent = t('Update');
+  var appOffer = !!(s.app && s.app.available) && (s.state === 'available' || s.state === 'updated');
+  $('upd-app').hidden = !appOffer;
+  if (appOffer) {
+    $('upd-app-text').textContent = t('This release also has the Lodestar panel app ({0}).', s.latest);
+    $('upd-app-go').disabled = s.app.state === 'installing' || s.app.state === 'queued';
+    $('upd-app-text').textContent += s.app.message ? ' ' + s.app.message : '';
+  }
+}
+/* Starts a step, then follows it. A refusal (the server's reason) shows as a toast. */
+function updStart(path, confirmText) {
+  if (confirmText && !confirm(confirmText)) return;
+  api(path, 'POST').then(function () { updPoll(); }).catch(function (e) {
+    toast(t('Error: {0}', e.message));
+    updPoll();
+  });
+}
+$('upd-check').onclick = function () { updStart('/api/update/check'); };
+$('upd-bin').onclick = function () { updStart('/api/update/bin'); };
+$('upd-app-go').onclick = function () {
+  updStart('/api/update/app', t("Install the Lodestar panel app from this release? The console's installer takes it when it is ready."));
+};
 /* Number fields: type=number opens the numeric keyboard on the console browser (inputmode alone does
  * not), inputmode on phones; digits only, capped at max. */
 function onlyDigits(el, max) {

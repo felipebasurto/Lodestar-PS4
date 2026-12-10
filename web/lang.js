@@ -22,6 +22,23 @@ var LANGS = {
     'Save': 'Guardar',
     'Cancel': 'Cancelar',
     'Close': 'Cerrar',
+    'Lodestar updates': 'Actualizaciones de Lodestar',
+    'Not checked yet.': 'Sin comprobar todavía.',
+    'Check for updates': 'Buscar actualizaciones',
+    'Release notes': 'Notas de la versión',
+    'Update': 'Actualizar',
+    'Install the panel app': 'Instalar la app del panel',
+    "Nothing is checked on its own. Check for updates contacts github.com and nothing else. The new payload replaces the old one only after its SHA-256 matches the release's SHA256SUMS.":
+      "Nada se comprueba por su cuenta. Buscar actualizaciones contacta solo con github.com. El payload nuevo reemplaza al anterior solo cuando su SHA-256 coincide con el SHA256SUMS de la versión.",
+    "You're up to date": 'Ya tienes la última',
+    'Version {0} available': 'Versión {0} disponible',
+    'Downloading…': 'Descargando…',
+    'Downloading… {0} of {1} MB': 'Descargando… {0} de {1} MB',
+    'Updated to {0}. Restart the console (or reload the payload) to use it': 'Actualizado a {0}. Reinicia la consola (o recarga el payload) para usarlo',
+    'Could not read the update state: {0}': 'No se pudo leer el estado de la actualización: {0}',
+    'This release also has the Lodestar panel app ({0}).': 'Esta versión también trae la app Lodestar del panel ({0}).',
+    "Install the Lodestar panel app from this release? The console's installer takes it when it is ready.":
+      "¿Instalar la app Lodestar del panel de esta versión? El instalador de la consola la toma cuando esté lista.",
     'No PS4 games found. Put the .pkg files (game, update and add-ons) in the Lodestar folder of a USB drive.':
       'No hay juegos de PS4. Pon los .pkg (juego, actualización y DLC) en la carpeta Lodestar de un USB.',
     'No PS4 games found. Put the .pkg files (game, update and add-ons) on a USB drive, then Scan for games or send them from this page.':

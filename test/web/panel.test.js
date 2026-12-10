@@ -20,6 +20,19 @@ let PIN_SESSION = false; // the browser's HttpOnly lodestar_session in the mock 
 let REPLY_LANG; // the language the console reports (undefined: none, English)
 let GAMES_VERSION = 'Lodestar test';
 let LINKS = { configured: false }; // GET /api/links
+// Lodestar updates: GET /api/update (what the payload kept) and what a check returns (UPD_CHECK)
+const UPD_BASE = { version: 'Lodestar 3.1.1', state: 'idle', latest: '', release_url: '', message: '', progress: { done: 0, total: 0 },
+  target: '/data/payloads/lodestar-ps4.bin', target_known: true, app: { available: false, state: 'idle', message: '' } };
+let UPD = Object.assign({}, UPD_BASE);
+let UPD_CHECK = {};
+const UPD_NEWER = { state: 'available', latest: '3.2.0', release_url: 'https://github.com/felipebasurto/Lodestar-PS4/releases/tag/v3.2.0',
+  app: { available: true, state: 'idle', message: '' } };
+function updStep(step) { // what the payload does on each POST (the page only asks; the payload decides)
+  if (step === 'check') UPD = Object.assign({}, UPD, UPD_CHECK);
+  if (step === 'bin') UPD = Object.assign({}, UPD, { state: 'updated' });
+  if (step === 'app') UPD = Object.assign({}, UPD, { app: Object.assign({}, UPD.app, { state: 'queued' }) });
+  return { ok: true, message: 'ok' };
+}
 let DRIVES = [{ label: 'usb0', free: 120.5 * 1073741824, total: 500 * 1073741824 }]; // GET /api/games drives
 let NOTICES = []; // GET /api/games notices
 let ACTIVITY = { busy: false, phase: '', drive: '', title: '', title_id: '', done: 0, total: 0, group: 0, groups: 0, dlc_pending: [] };
@@ -29,6 +42,10 @@ let COEXIST = { ps4mount_installed: false, ps4mount_autorun: false, ps4mount_sta
 const STORAGE = { free: 2.5e10, total: 8e10, games: 2, items: [{ id: 'install', bytes: 3e8 }, { id: 'log', bytes: 2097152 }, { id: 'appmeta', bytes: 5e5 }] }; // GET /api/storage
 const DESTS = { dests: [{ id: 'usb0', label: 'usb0', folder: '/mnt/usb0/PS4Mount', free: 5e11, fits: true }] };
 function reply(url) {
+  if (url === '/api/update') return UPD;
+  if (url === '/api/update/check') return updStep('check');
+  if (url === '/api/update/bin') return updStep('bin');
+  if (url === '/api/update/app') return updStep('app');
   if (url === '/api/links') return LINKS;
   if (url === '/api/dests') return DESTS;
   if (url === '/api/storage') return STORAGE;
@@ -1068,6 +1085,60 @@ function tKeys(file) {
     w.selectCover(cards[0].getAttribute('data-g'));
     ok(cards[0].getAttribute('aria-pressed') === 'true' && cards[1].getAttribute('aria-pressed') === 'false',
       'O(1) selectCover switches back cleanly without stale pressed state');
+  }
+  // --- Lodestar updates (UPDATE-1, UPDATE-2, UPDATE-6): nothing is checked on its own; the buttons
+  // follow the payload's state, the panel app waits for a confirmation, and the text is in both languages
+  {
+    UPD = Object.assign({}, UPD_BASE); UPD_CHECK = UPD_NEWER;
+    p = page('index.html', { dialog: true }); ({ w, d, reqs } = p);
+    await tick();
+    d.getElementById('settingsbtn').click(); await tick(); await tick();
+    ok(d.getElementById('upd-state').textContent === 'Not checked yet.', 'updates: the settings say nothing is checked yet');
+    ok(d.getElementById('upd-bin').hidden && d.getElementById('upd-app').hidden, 'updates: no Update or panel-app button before a check');
+    ok(!reqs.some(r => /^https?:/.test(r.url)) && !reqs.some(r => r.method === 'POST' && r.url.indexOf('/api/update') === 0),
+      'updates: opening the settings contacts nothing and starts no check (only the state is read)');
+    d.getElementById('upd-check').click(); await tick(); await tick();
+    ok(reqs.filter(r => r.url === '/api/update/check' && r.method === 'POST').length === 1, 'updates: a press sends one check to the payload');
+    ok(d.getElementById('upd-state').textContent === 'Version 3.2.0 available', 'updates: a newer release reads "Version 3.2.0 available"');
+    ok(!d.getElementById('upd-bin').hidden && d.getElementById('upd-bin').textContent === 'Update', 'updates: Update shows for a newer release');
+    ok(d.getElementById('upd-page').getAttribute('href') === UPD_NEWER.release_url && !d.getElementById('upd-page').hidden,
+      'updates: the release notes link goes to the release page');
+    ok(!d.getElementById('upd-app').hidden, "updates: the release's panel app is offered as a separate step");
+    w.__confirm = false;
+    d.getElementById('upd-app-go').click(); await tick();
+    ok(!reqs.some(r => r.url === '/api/update/app'), 'updates: the panel app is not installed unless confirmed');
+    w.__confirm = true;
+    d.getElementById('upd-app-go').click(); await tick(); await tick();
+    ok(reqs.some(r => r.url === '/api/update/app' && r.method === 'POST'), 'updates: a confirmed panel app is queued');
+    d.getElementById('upd-bin').click(); await tick(); await tick();
+    ok(reqs.some(r => r.url === '/api/update/bin' && r.method === 'POST'), 'updates: Update sends the install to the payload');
+    ok(d.getElementById('upd-state').textContent ===
+      'Updated to 3.2.0. Restart the console (or reload the payload) to use it', 'updates: the restart line after an update');
+    ok(d.getElementById('upd-bin').hidden, 'updates: Update is gone once the payload file is updated');
+    // the payload refused the check: its reason shows; up to date reads with the running version
+    UPD = Object.assign({}, UPD_BASE);
+    UPD_CHECK = { state: 'error', message: 'the release has no lodestar-ps4.bin or SHA256SUMS, so it cannot be checked' };
+    d.getElementById('upd-check').click(); await tick(); await tick();
+    ok(d.getElementById('upd-state').textContent === 'Error: the release has no lodestar-ps4.bin or SHA256SUMS, so it cannot be checked',
+      'updates: a failed check shows the reason');
+    UPD = Object.assign({}, UPD_BASE);
+    UPD_CHECK = { state: 'current', latest: '3.1.1', release_url: UPD_NEWER.release_url, app: { available: false, state: 'idle', message: '' } };
+    d.getElementById('upd-check').click(); await tick(); await tick();
+    ok(d.getElementById('upd-state').textContent === "You're up to date (3.1.1)", 'updates: the same version reads "You\'re up to date"');
+    ok(d.getElementById('upd-bin').hidden && d.getElementById('upd-app').hidden, 'updates: nothing to install when up to date');
+    // Spanish: the same states, and the box's own texts
+    REPLY_LANG = 'es';
+    UPD = Object.assign({}, UPD_BASE); UPD_CHECK = UPD_NEWER;
+    p = page('index.html', { dialog: true }); ({ w, d, reqs } = p);
+    await tick();
+    d.getElementById('settingsbtn').click(); await tick(); await tick();
+    ok(d.querySelector('#upd-box legend').textContent === 'Actualizaciones de Lodestar', 'updates: the box title in Spanish');
+    ok(d.getElementById('upd-state').textContent === 'Sin comprobar todavía.', 'updates: "not checked yet" in Spanish');
+    d.getElementById('upd-check').click(); await tick(); await tick();
+    ok(d.getElementById('upd-state').textContent === 'Versión 3.2.0 disponible', 'updates: "Version 3.2.0 available" in Spanish');
+    ok(d.getElementById('upd-check').textContent === 'Buscar actualizaciones' && d.getElementById('upd-bin').textContent === 'Actualizar',
+      'updates: the buttons in Spanish');
+    REPLY_LANG = undefined;
   }
 })()
   /* jsdom keeps the windows' own timers: end the process, with the code ok() left */
