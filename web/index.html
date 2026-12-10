@@ -87,6 +87,7 @@ main{padding:28px 24px 48px;max-width:1368px;margin:0 auto}
 #dbcorrupt-banner .dbc-detail{font-size:14px;color:var(--muted)}
 #coexist-banner{display:flex;flex-direction:column;gap:4px;border:1px solid rgba(255,203,71,.65);background:rgba(40,30,10,.92);color:var(--gold);padding:12px 14px;margin-bottom:22px;font-size:18px}
 #coexist-banner .cx-detail{font-size:14px;color:var(--muted)}
+#itemzflow-banner{border:1px solid rgba(255,203,71,.65);background:rgba(40,30,10,.92);color:var(--gold);padding:12px 14px;margin-bottom:22px;font-size:18px}
 .libbar{display:flex;flex-wrap:wrap;align-items:center;gap:12px 20px;margin:0 0 14px;padding-bottom:12px;border-bottom:1px solid var(--line)}
 .library-heading{flex:1;margin:0;font-size:34px;line-height:1.05;font-weight:700}
 input[type=search]{-webkit-appearance:none;background:rgba(0,0,0,.6);color:var(--fg);border:1px solid var(--line);border-radius:0;padding:8px 12px;font:inherit;width:300px;max-width:100%}
@@ -247,6 +248,9 @@ form.settings input.num{width:6em}
     <div id="cx-main"></div>
     <div class="cx-detail" id="cx-detail"></div>
     <div><button type="button" id="cx-use" class="small" hidden></button></div>
+  </div>
+  <div id="itemzflow-banner" role="alert" hidden>
+    <div id="izf-main"></div>
   </div>
   <div id="restart-banner" role="alert" hidden>
     <div class="rb-main" id="rb-main"></div>
@@ -779,6 +783,10 @@ function load() {
     } else {
       $('cx-use').hidden = true;
     }
+    var izb = $('itemzflow-banner');
+    izb.hidden = !j.itemzflow;
+    if (j.itemzflow)
+      $('izf-main').textContent = t("itemzflow is installed. Its game scan or database repair can corrupt the console's game database while Lodestar games are added. Don't run them on Lodestar's folders.");
     $('setupnote').hidden = !j.setup;
     $('mc-ver').textContent = j.version;
     $('mc-dot').className = 'dot ok';

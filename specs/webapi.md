@@ -148,10 +148,11 @@ is static apart from those versioned constants and the synchronized boolean `wri
 (with its inverse safety-rail state), uses no application locks and is worker-safe.
 
 `GET /api/status` returns a lightweight JSON snapshot with `product`, `version`,
-`api_version`, `setup`, `db_corrupt`, `db_corrupt_reason`, `coexist`, `activity`, `queues`, at most five recent `notices`, and key
-`endpoints`. `db_corrupt`, `db_corrupt_reason` and `coexist` are also included in `GET /api/games` so panels
-can show explicit corruption and PS4Mount coexistence warnings without extra requests; all three are copied
-from synchronized snapshots and never touch the catalog or system database writes. `coexist` reports read-only
+`api_version`, `setup`, `db_corrupt`, `db_corrupt_reason`, `itemzflow`, `coexist`, `activity`, `queues`, at most five recent `notices`, and key
+`endpoints`. `db_corrupt`, `db_corrupt_reason`, `itemzflow` and `coexist` are also included in `GET /api/games` so panels
+can show explicit corruption, itemzflow and PS4Mount coexistence warnings without extra requests; they are copied
+from synchronized snapshots and never touch the catalog or system database writes. `itemzflow` is a read-only
+boolean: true while itemzflow (`ITEM00001`) is detected (PANEL-17). `coexist` reports read-only
 booleans `ps4mount_installed`, `ps4mount_autorun`, `ps4mount_state`, `coexist_ack`, `can_ack`,
 `auto_register_blocked`, the detected manager name `detected` (`"PS4Mount"` or `""`), and a short
 `reasons` array (P4N-32). `POST /api/config` accepts `coexist_ack=0|1` to persist the explicit user
