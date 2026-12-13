@@ -61,6 +61,7 @@
 #include "inventory.h"
 #include "itemzflow.h"
 #include "links.h"
+#include "update.h"
 #include "fw.h"
 #include "https.h"
 #include "bootplan.h"
@@ -8037,6 +8038,15 @@ static void upload_install_done(const char *path) {
     pthread_mutex_unlock(&g_inst_mu);
 }
 
+/* The panel app from an update (update.c): the queue of "Send and install", and refused while
+ * another pkg is being received or prepared, as that route refuses it. */
+static int update_install_pkg(const char *path) {
+    if (upload_active() || __atomic_load_n(&g_panel_fetching, __ATOMIC_ACQUIRE) == 1 || install_waiting())
+        return -1;
+    upload_install_done(path);
+    return 0;
+}
+
 /* STORE-7: refusal state is durable, but all mutation and use of it happens in the main loop. */
 #define INSTALL_RETRY_STATE INSTALL_DIR "/" INSTALL_RETRY_STATE_NAME
 static install_retries_t g_inst_retries;
@@ -9078,6 +9088,9 @@ int main(void) {
     /* left behind if an earlier load stopped mid-check: removed before the panel can ask for one */
     check_temp_cleanup();
     web_status_provider(app_status_state_json);
+    /* updates replace the payload file this run was loaded from (if it is a .bin) */
+    char upd_running[PATH_MAX];
+    update_configure(payload_file(upd_running, sizeof(upd_running)), INSTALL_DIR, update_install_pkg);
     g_web = web_listen();
     if (g_web < 0)
         printf("[main] web panel unavailable\n");

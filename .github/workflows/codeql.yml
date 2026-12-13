@@ -71,6 +71,6 @@ jobs:
         run: |
           zip="$RUNNER_TEMP/codeql_databases/cpp/src.zip"
           unzip -l "$zip" | grep -oE 'src/[a-z]+\.c$' | sort -u | tee analyzed.txt
-          for f in main fw web pkg db origin build crypto check upload; do
+          for f in main fw web pkg db origin build crypto check upload update; do
             grep -qx "src/$f.c" analyzed.txt || { echo "::error::src/$f.c was not analyzed by CodeQL"; exit 1; }
           done
