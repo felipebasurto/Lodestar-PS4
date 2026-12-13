@@ -6,6 +6,7 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <sys/mman.h>
 #include <unistd.h>
 
@@ -48,8 +49,11 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
         }
         pkg_close(&pkg);
     }
-    pkg_check_t c;
-    pkg_check(path, 0x13520001, &c);
+    /* PKG-6: identical bytes must produce identical decisions. */
+    pkg_check_t disk, memory;
+    int rc = pkg_check(path, 0x13520001, &disk);
+    if (pkg_check_bytes(data, size, 0x13520001, &memory) != rc || memcmp(&disk, &memory, sizeof(disk)))
+        abort();
     close(fd);
     return 0;
 }

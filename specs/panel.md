@@ -294,3 +294,21 @@ log; there is never a popup notification for it, and nothing is written more tha
 Check: test (`test/itemzflow_test.c` for detection, `test/web/panel.test.js` for the banner in both
 panels, English and Spanish); read for the once-per-run log line.
 Source: user report on Lodestar 3.1.1 (2026-12-10); owner warning request.
+
+### PANEL-18: package queue checks are bounded and precede the batch
+The modern panel checks at most two files concurrently (WEBAPI-6). It sends the
+whole file size and a prefix covering the header, table and padded key and param.sfo
+entries, up to the previous 4 MiB limit. A layout the panel cannot inspect may use
+that old limit. Only the console decides compatibility. No upload starts with checks
+pending in the batch, even when an update finishes checking before its game. Removing
+a file during a check discards its result, including any drive choices. A refusal or
+failed check must not enable an upload. Retry still rechecks the file. Send applies
+only to the files ready when pressed. Files dropped while sending wait for another
+explicit Send. Eligible files keep their selection order within each kind (games,
+then updates, then add-ons).
+
+Progress changes only the active transfer's indicator and percentage. Other rows
+retain their identity, and a late event after cancellation cannot affect a new upload.
+Check: test (network, file format and ordering) in `test/web/transfer.test.js` and
+`test/web/panel.test.js`.
+Source: package transfer performance work, 2026-12-13.

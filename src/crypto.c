@@ -209,89 +209,90 @@ uint32_t crc32c(const void *data, size_t len) {
     return ~crc;
 }
 
-/* --- RSA-2048 modexp (Montgomery, 32-bit limbs, little-endian limb order) --- */
+/* --- RSA-2048 modexp (Montgomery, little-endian limb order) ---
+ * The PS4 can multiply two 64-bit limbs into a full 128-bit product. Halving
+ * the number of limbs quarters the number of products in each inner loop. */
+#if defined(__SIZEOF_INT128__)
+typedef uint64_t limb_t;
+typedef __uint128_t wide_t;
+#else
+typedef uint32_t limb_t;
+typedef uint64_t wide_t;
+#endif
+enum { BITS = 8 * sizeof(limb_t), NL = 2048 / BITS };
 
-#define NL 64
-
-static void from_be(uint32_t *x, const uint8_t *b) {
+static void from_be(limb_t *x, const uint8_t *b) {
     for (int i = 0; i < NL; i++) {
-        const uint8_t *p = b + 256 - 4 * (i + 1);
-        x[i] = (uint32_t)p[0] << 24 | (uint32_t)p[1] << 16 | (uint32_t)p[2] << 8 | p[3];
+        const uint8_t *p = b + 256 - sizeof(limb_t) * (i + 1);
+        limb_t v = 0;
+        for (size_t j = 0; j < sizeof(limb_t); j++)
+            v = (v << 8) | p[j];
+        x[i] = v;
     }
 }
 
-static void to_be(uint8_t *b, const uint32_t *x) {
-    for (int i = 0; i < NL; i++) {
-        uint8_t *p = b + 256 - 4 * (i + 1);
-        p[0] = (uint8_t)(x[i] >> 24);
-        p[1] = (uint8_t)(x[i] >> 16);
-        p[2] = (uint8_t)(x[i] >> 8);
-        p[3] = (uint8_t)x[i];
-    }
+static void to_be(uint8_t *b, const limb_t *x) {
+    for (int i = 0; i < NL; i++)
+        for (size_t j = 0; j < sizeof(limb_t); j++)
+            b[255 - sizeof(limb_t) * i - j] = (uint8_t)(x[i] >> (8 * j));
 }
 
-static int geq(const uint32_t *a, const uint32_t *b) {
+static int geq(const limb_t *a, const limb_t *b) {
     for (int i = NL - 1; i >= 0; i--)
         if (a[i] != b[i])
             return a[i] > b[i];
     return 1;
 }
 
-static void sub_n(uint32_t *a, const uint32_t *b) {
-    uint64_t borrow = 0;
+static void sub_n(limb_t *a, const limb_t *b) {
+    wide_t borrow = 0;
     for (int i = 0; i < NL; i++) {
-        uint64_t t = (uint64_t)a[i] - b[i] - borrow;
-        a[i] = (uint32_t)t;
-        borrow = (t >> 32) & 1;
+        wide_t t = (wide_t)a[i] - b[i] - borrow;
+        a[i] = (limb_t)t;
+        borrow = (t >> BITS) & 1;
     }
 }
 
-static void mont_mul(uint32_t *r, const uint32_t *a, const uint32_t *b, const uint32_t *n, uint32_t ninv) {
-    uint32_t t[NL + 2] = {0};
+static void mont_mul(limb_t *r, const limb_t *a, const limb_t *b, const limb_t *n, limb_t ninv) {
+    limb_t t[NL + 1] = {0};
     for (int i = 0; i < NL; i++) {
-        uint64_t c = 0;
-        for (int j = 0; j < NL; j++) {
-            c += (uint64_t)t[j] + (uint64_t)a[j] * b[i];
-            t[j] = (uint32_t)c;
-            c >>= 32;
-        }
-        c += t[NL];
-        t[NL] = (uint32_t)c;
-        t[NL + 1] = (uint32_t)(c >> 32);
-        uint32_t m = t[0] * ninv;
-        c = ((uint64_t)t[0] + (uint64_t)m * n[0]) >> 32;
+        /* In t + a*b[i] + m*n the low limb cancels by construction. Carry
+         * each product separately so a double-width sum never overflows.
+         * Fold the division by the radix into the stores, in a single pass. */
+        wide_t p = (wide_t)a[0] * b[i] + t[0];
+        limb_t m = (limb_t)p * ninv;
+        wide_t q = (wide_t)m * n[0] + (limb_t)p;
         for (int j = 1; j < NL; j++) {
-            c += (uint64_t)t[j] + (uint64_t)m * n[j];
-            t[j - 1] = (uint32_t)c;
-            c >>= 32;
+            p = (wide_t)a[j] * b[i] + t[j] + (p >> BITS);
+            q = (wide_t)m * n[j] + (limb_t)p + (q >> BITS);
+            t[j - 1] = (limb_t)q;
         }
-        c += t[NL];
-        t[NL - 1] = (uint32_t)c;
-        t[NL] = t[NL + 1] + (uint32_t)(c >> 32);
-        t[NL + 1] = 0;
+        wide_t top = t[NL] + (p >> BITS) + (q >> BITS);
+        t[NL - 1] = (limb_t)top;
+        t[NL] = (limb_t)(top >> BITS);
     }
     if (t[NL] || geq(t, n))
         sub_n(t, n);
-    memcpy(r, t, NL * 4);
+    memcpy(r, t, NL * sizeof(*r));
 }
 
 void rsa2048_modexp(const uint8_t in[256], const uint8_t d[256], const uint8_t nb[256], uint8_t out[256]) {
-    uint32_t n[NL], x[NL], acc[NL], r2[NL] = {0}, one[NL] = {0};
+    limb_t n[NL], x[NL], acc[NL], r2[NL] = {0}, one[NL] = {0};
     from_be(n, nb);
     from_be(x, in);
-    uint32_t inv = 1;
-    for (int i = 0; i < 5; i++)
+    limb_t inv = 1;
+    for (int i = 1; i < BITS; i *= 2)
         inv *= 2 - n[0] * inv;
-    uint32_t ninv = (uint32_t)0 - inv;
+    limb_t ninv = (limb_t)0 - inv;
 
     /* r2 = 2^(2*2048) mod n by repeated doubling */
     r2[0] = 1;
     for (int i = 0; i < 2 * 2048; i++) {
-        uint32_t carry = 0;
+        limb_t carry = 0;
         for (int j = 0; j < NL; j++) {
-            uint32_t v = r2[j];
+            limb_t v = r2[j];
             r2[j] = (v << 1) | carry;
-            carry = v >> 31;
+            carry = v >> (BITS - 1);
         }
         if (carry || geq(r2, n))
             sub_n(r2, n);

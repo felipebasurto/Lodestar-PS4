@@ -26,6 +26,8 @@ typedef struct {
  * skip the firmware check. Returns 0 when it is a PS4 pkg (even one that cannot be
  * used: see ok and problem), -1 when it is not one. */
 int pkg_check(const char *path, uint32_t fw, pkg_check_t *out);
+/* Same decision on a borrowed prefix. No file is created and no bytes are retained. */
+int pkg_check_bytes(const void *data, size_t len, uint32_t fw, pkg_check_t *out);
 
 /* "9.00" for a SYSTEM_VER or firmware version (BCD major and minor in the top 16 bits). */
 void ver_text(uint32_t v, char *out, size_t n);

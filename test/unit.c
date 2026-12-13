@@ -92,6 +92,34 @@ static void test_crypto(void) {
     hex("6bc1bee22e409f96e93d7e117393172aae2d8a571e03ac9c9eb76fac45af8e51", pt, 32);
     aes128_cbc_decrypt(key, iv, ct, sizeof(ct));
     CHECK(!memcmp(ct, pt, sizeof(pt)));
+
+    /* PKG-7: Python pow(int.from_bytes(x, 'big'), int.from_bytes(d, 'big'), int.from_bytes(n, 'big')).
+     * Synthetic modulus and exponent, independent of the package fixture generator. */
+    uint8_t x[256], d[256], n[256], actual[256], expected[256];
+    for (int i = 0; i < 256; i++) {
+        x[i] = (uint8_t)(17 * i + 31);
+        d[i] = (uint8_t)(71 * i + 11);
+        n[i] = (uint8_t)(253 - 19 * i);
+    }
+    n[255] |= 1;
+    hex("5b005e8f5c0465b9836fb7ff812a39d510ce905f2dcebef1173fc6bed369f5a41bf546679781d5f05ee836a3c8e46a84"
+        "37cab857238cbae0860c00adad56e31c0e85904ba79997426acf48a63ed939dc3d211528826cd824e64a475c317330ee"
+        "4b133629dce70b283dee0fbf04a9397fb8df12115b1c78de9b48614fa00a490efd3200492c509ce22f2969352de5185c"
+        "4f33db86403c9b974deeb5b41dd1ac2357a550187806718cd7922f3b0e4295c0bd3a36c9efd4044c40d58908aa7f07d8"
+        "dce2cfd8823e19f8e3e51aeb488cb1d2e6f40e47f50982a956d3d20eba0dbb65c0b212ed570f24bfb31e54d09c8fbe29"
+        "8629ef0bd8392663c9270d01472eeb57", expected, sizeof(expected));
+    rsa2048_modexp(x, d, n, actual);
+    CHECK(!memcmp(actual, expected, sizeof(actual)));
+    /* (2^2048 - 1)^2 mod (2^2048 - 3) = 4. */
+    memset(x, 0xff, sizeof(x));
+    memset(n, 0xff, sizeof(n));
+    n[255] = 0xfd;
+    memset(d, 0, sizeof(d));
+    d[255] = 2;
+    memset(expected, 0, sizeof(expected));
+    expected[255] = 4;
+    rsa2048_modexp(x, d, n, actual);
+    CHECK(!memcmp(actual, expected, sizeof(actual)));
 }
 
 static void test_app_json(void) {
@@ -591,6 +619,23 @@ static void test_pkg_reader(void) {
     rmdir(root);
 }
 
+/* PKG-6: these fixtures fit their metadata in the first 16 KiB. */
+static int check_both(const char *path, uint32_t fw, pkg_check_t *disk) {
+    uint8_t bytes[0x4000], original[sizeof(bytes)];
+    FILE *f = fopen(path, "rb");
+    CHECK(f);
+    if (!f)
+        return -1;
+    size_t len = fread(bytes, 1, sizeof(bytes), f);
+    fclose(f);
+    memcpy(original, bytes, len);
+    pkg_check_t memory;
+    int rc = pkg_check(path, fw, disk);
+    CHECK(pkg_check_bytes(bytes, len, fw, &memory) == rc && !memcmp(disk, &memory, sizeof(memory)));
+    CHECK(!memcmp(original, bytes, len));
+    return rc;
+}
+
 static void test_check(void) {
     printf("pkg check\n");
     char root[] = "/tmp/ps4mount-test-XXXXXX", p[256];
@@ -603,32 +648,49 @@ static void test_check(void) {
     pkg_check_t c;
 
     make_pkg(p, cid, "gd", 0x09008000, 1, 0x100000, 0x100000);
-    CHECK(pkg_check(p, 0x13520001, &c) == 0 && c.ok && c.entry_key && c.kind == PKG_KIND_GAME && !c.problem[0]);
+    CHECK(check_both(p, 0x13520001, &c) == 0 && c.ok && c.entry_key && c.kind == PKG_KIND_GAME && !c.problem[0]);
     CHECK(!strcmp(c.content_id, cid) && !strcmp(c.title_id, "CUSA00001") && !strcmp(c.title, "Test Game"));
     CHECK(!strcmp(c.app_ver, "01.04") && !strcmp(c.version, "01.00") && c.system_ver == 0x09008000);
     CHECK(c.pkg_size == 0x100000);
+    {
+        uint8_t bytes[0x4000] = {0}, sfo[1024];
+        FILE *input = fopen(p, "rb");
+        CHECK(input && fread(bytes, 1, sizeof(bytes), input) == sizeof(bytes));
+        if (input)
+            fclose(input);
+        size_t end = 0x2000 + ((make_check_sfo(sfo, "gd", 0x09008000, "01.04") + 15) & ~(size_t)15);
+        CHECK(pkg_check_bytes(bytes, end, 0, &c) == 0 && c.ok);
+        CHECK(pkg_check_bytes(bytes, end - 1, 0, &c) == 0 && !c.ok && strstr(c.problem, "param.sfo"));
+        CHECK(pkg_check_bytes(bytes, 4095, 0, &c) == -1);
+        CHECK(pkg_check_bytes(bytes, 0x103f, 0, &c) == -1);
+        put_be32(bytes + 0x1020 + 16, UINT32_MAX);
+        CHECK(pkg_check_bytes(bytes, sizeof(bytes), 0, &c) == 0 && !c.ok);
+        put_be32(bytes + 0x18, UINT32_MAX);
+        CHECK(pkg_check_bytes(bytes, sizeof(bytes), 0, &c) == -1);
+        CHECK(pkg_check_bytes(NULL, 0, 0, &c) == -1);
+    }
 
     /* only the start of a big pkg: everything is known already */
     make_pkg(p, cid, "gp", 0x09008000, 1, 30ull << 30, 0x4000);
-    CHECK(pkg_check(p, 0x13520001, &c) == 0 && c.ok && c.kind == PKG_KIND_UPDATE && c.pkg_size == 30ull << 30);
+    CHECK(check_both(p, 0x13520001, &c) == 0 && c.ok && c.kind == PKG_KIND_UPDATE && c.pkg_size == 30ull << 30);
 
     make_pkg(p, cid, "ac", 0, 1, 0x4000, 0x4000);
-    CHECK(pkg_check(p, 0x13520001, &c) == 0 && c.ok && c.kind == PKG_KIND_ADDON);
+    CHECK(check_both(p, 0x13520001, &c) == 0 && c.ok && c.kind == PKG_KIND_ADDON);
 
     /* built for a newer firmware than the console's */
     make_pkg(p, cid, "gd", 0x13500000, 1, 0x4000, 0x4000);
-    CHECK(pkg_check(p, 0x12520001, &c) == 0 && c.ok && strstr(c.warning, "firmware 13.50") &&
+    CHECK(check_both(p, 0x12520001, &c) == 0 && c.ok && strstr(c.warning, "firmware 13.50") &&
           strstr(c.warning, "12.52") && strstr(c.warning, "backport"));
-    CHECK(pkg_check(p, 0x13500001, &c) == 0 && c.ok && !c.warning[0]); /* same firmware */
-    CHECK(pkg_check(p, 0, &c) == 0 && c.ok && !c.warning[0]);          /* no firmware check */
+    CHECK(check_both(p, 0x13500001, &c) == 0 && c.ok && !c.warning[0]); /* same firmware */
+    CHECK(check_both(p, 0, &c) == 0 && c.ok && !c.warning[0]);          /* no firmware check */
 
     make_pkg(p, cid, "gd", 0x09008000, 0, 0x4000, 0x4000);
-    CHECK(pkg_check(p, 0x13520001, &c) == 0 && !c.ok && !c.entry_key && strstr(c.problem, "unsupported PS4 package format"));
+    CHECK(check_both(p, 0x13520001, &c) == 0 && !c.ok && !c.entry_key && strstr(c.problem, "unsupported PS4 package format"));
     CHECK(!c.installable); /* no usable entry key: nothing to offer */
 
     /* homebrew ports and apps have title IDs of their own */
     make_pkg(p, "IV0000-SSBU00001_00-SSBURECOMPPS4000", "gd", 0, 1, 0x4000, 0x4000);
-    CHECK(pkg_check(p, 0x13520001, &c) == 0 && !c.ok && c.kind == PKG_KIND_GAME && strstr(c.problem, "homebrew app") &&
+    CHECK(check_both(p, 0x13520001, &c) == 0 && !c.ok && c.kind == PKG_KIND_GAME && strstr(c.problem, "homebrew app") &&
           strstr(c.problem, "SSBU00001") && c.installable); /* a few KB: an app, for the installer */
     CHECK(homebrew_small("SSBU00001", 600ull << 20) && !homebrew_small("SSBU00001", 5ull << 30) &&
           !homebrew_small("CUSA00001", 1 << 20)); /* a port is big; CUSA games are never held back */
@@ -643,7 +705,7 @@ static void test_check(void) {
     CHECK(pkg_cat_is_game("gd") && pkg_cat_is_game("gdO") && pkg_cat_is_game("gdo") && !pkg_cat_is_game("gdc") &&
           !pkg_cat_is_game("gp") && !pkg_cat_is_game("ac"));
     make_pkg(p, "UP9000-SLUS20071_00-SLUS200710000001", "gdO", 0x05050000, 1, 600ull << 20, 0x4000);
-    CHECK(pkg_check(p, 0x13520001, &c) == 0 && c.ok && c.kind == PKG_KIND_GAME && !strcmp(c.title_id, "SLUS20071"));
+    CHECK(check_both(p, 0x13520001, &c) == 0 && c.ok && c.kind == PKG_KIND_GAME && !strcmp(c.title_id, "SLUS20071"));
     /* multi-chunk bitmap (> 4096 bytes) in build_app_pbm */
     {
         pkg_t big = {0};
@@ -662,23 +724,23 @@ static void test_check(void) {
     CHECK(game_id_at("SSBU00001.src") && !game_id_at("SSBU0001"));
 
     make_pkg(p, "UP0000-NPXS00001_00-TESTGAME00000000", "gd", 0, 1, 0x4000, 0x4000);
-    CHECK(pkg_check(p, 0x13520001, &c) == 0 && !c.ok && strstr(c.problem, "not a game") && strstr(c.problem, "NPXS00001"));
+    CHECK(check_both(p, 0x13520001, &c) == 0 && !c.ok && strstr(c.problem, "not a game") && strstr(c.problem, "NPXS00001"));
     /* the same refusal in Spanish, with the same argument in it */
     g_lang = LANG_ES;
-    CHECK(pkg_check(p, 0x13520001, &c) == 0 && !c.ok && strstr(c.problem, "no un juego") && strstr(c.problem, "NPXS00001"));
+    CHECK(check_both(p, 0x13520001, &c) == 0 && !c.ok && strstr(c.problem, "no un juego") && strstr(c.problem, "NPXS00001"));
     lang_set(LANG_EN);
 
     make_pkg(p, cid, "gdc", 0, 1, 0x4000, 0x4000);
-    CHECK(pkg_check(p, 0x13520001, &c) == 0 && !c.ok && c.kind == PKG_KIND_OTHER);
+    CHECK(check_both(p, 0x13520001, &c) == 0 && !c.ok && c.kind == PKG_KIND_OTHER);
 
     /* cut before param.sfo */
     make_pkg(p, cid, "gd", 0, 1, 0x100000, 0x1800);
-    CHECK(pkg_check(p, 0x13520001, &c) == 0 && !c.ok && strstr(c.problem, "param.sfo"));
+    CHECK(check_both(p, 0x13520001, &c) == 0 && !c.ok && strstr(c.problem, "param.sfo"));
 
     FILE *o = fopen(p, "wb");
     fputs("not a pkg at all", o);
     fclose(o);
-    CHECK(pkg_check(p, 0x13520001, &c) == -1);
+    CHECK(check_both(p, 0x13520001, &c) == -1);
 
     char v[16];
     ver_text(0x13520001, v, sizeof(v));

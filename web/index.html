@@ -166,6 +166,7 @@ form.settings input.num{width:6em}
 .drop.over{border-color:var(--accent);color:var(--fg);background:rgba(255,106,19,.1)}
 .queue{display:flex;flex-direction:column;gap:8px;margin:16px 0;max-height:50vh;overflow:auto}
 .item{border:1px solid var(--line);padding:12px 16px;background:var(--bg-deep)}
+.queue.transferring .file-actions{display:none}
 .item .top{display:flex;justify-content:space-between;gap:12px;align-items:baseline}
 .item .file{font-weight:700;word-break:break-all}
 .item .st{font-size:15px;white-space:nowrap}
@@ -1075,11 +1076,15 @@ $('setform').onsubmit = function (e) {
     .catch(function (err) { toast(t('Error: {0}', err.message)); });
 };
 /* --- sending pkgs from this computer --- */
-var queue = [], dests = [], sending = null;
+var queue = [], dests = [], sending = null, checking = 0;
 function mb(n) { return n >= 1073741824 ? gb(n) : Math.max(1, Math.round(n / 1048576)) + ' MB'; }
 function destById(id) { for (var i = 0; i < dests.length; i++) if (dests[i].id === id) return dests[i]; return null; }
 function fillDests(list) {
   var cur = $('dest').value;
+  /* The per-file "fits" flag varies. The panel computes fit for each row from free bytes. */
+  var key = LANG + JSON.stringify((list || []).map(function (d) { return [d.id, d.label, d.folder, d.free]; }));
+  if (key === fillDests.key) return false;
+  fillDests.key = key;
   dests = list || [];
   $('dest').innerHTML = (dests.map(function (d) {
     return '<option value="' + esc(d.id) + '">' + esc(d.label) + ' (' + esc(d.folder) + ', ' + esc(t('{0} free', mb(d.free))) + ')</option>';
@@ -1087,46 +1092,58 @@ function fillDests(list) {
     /* the console's storage is a place to send to only when it is used: say where to turn it on */
     (destById('internal') ? '' : '<option value="" disabled>' + esc(t("Console storage: turn on \"Also use pkgs in the console's /data/Lodestar\" in Settings")) + '</option>');
   if (destById(cur)) $('dest').value = cur;
+  return true;
 }
 /* Why it cannot be sent to the chosen place, or '' when it can. */
 function blocker(it) {
   if (!it.check) return '';
   /* a homebrew app is installed by the console itself: no drive space to check */
-  if (it.check.install) return '';
-  if (!it.check.ok) return it.check.problem;
+  if (it.check.install === true) return '';
+  if (it.check.ok !== true) return it.check.problem || it.check.error || it.check.message || t('Failed');
   var d = destById($('dest').value);
   if (!d) return t('no place to send it to');
   if (d.free < it.file.size + 67108864) return t('not enough space in {0}: {1} free, {2} needed', d.label, mb(d.free), mb(it.file.size));
   return '';
 }
-function renderQueue() {
-  $('queue').innerHTML = queue.map(function (it, i) {
-    var c = it.check, st, cls, why = blocker(it), info = '';
-    if (it.state === 'checking') { st = t('Checking…'); cls = 'wait'; }
-    else if (it.state === 'sending') { st = t('Sending {0}%', Math.floor(100 * it.sent / it.file.size)); cls = 'send'; }
-    else if (it.state === 'sent') { st = t('Sent'); cls = 'ok'; }
-    else if (it.state === 'failed') { st = t('Failed'); cls = 'bad'; }
-    else if (why) { st = t('Cannot be used'); cls = 'bad'; }
-    else if (c && c.install) { st = t('Ready to install'); cls = 'ok'; }
-    else { st = t('Ready to send'); cls = 'ok'; }
-    if (c && c.title_id)
-      info = '<div class="meta">' + esc(c.title || c.title_id) + ' · ' + esc(t(c.kind)) + ' · ' + esc(c.title_id) +
-        (c.app_ver ? ' · v' + esc(c.app_ver) : '') + (c.system_ver ? ' · ' + esc(t('needs firmware {0}', c.system_ver)) : '') +
-        ' · ' + mb(it.file.size) + '</div>';
-    var notes = c && c.notes ? c.notes.map(function (n) { return '<div class="warn">' + esc(n) + '</div>'; }).join('') : '';
-    if (c && c.install) notes += '<div class="warn">' + esc(t('A homebrew app: it is sent to the console and installed with the system\'s installer, as by hand. The copy is deleted once it is installed.')) + '</div>';
-    var bad = it.state === 'failed' ? it.error : it.state === 'sent' ? '' : why;
-    return '<div class="item"><div class="top"><span class="file">' + esc(it.file.name) + '</span>' +
-      '<span class="st st-' + cls + '">' + st + '</span></div>' + info + notes +
-      (bad ? '<div class="bad">' + esc(bad) + '</div>' : '') +
-      (it.state === 'sending' ? '<progress max="' + it.file.size + '" value="' + it.sent + '"></progress>' : '') +
-      (!sending && it.state !== 'sent' ? '<div style="margin-top:6px">' +
-        (it.state === 'failed' ? '<button type="button" class="primary" data-again="' + i + '">' + t('Send again') + '</button> ' : '') +
-        '<button type="button" data-rm="' + i + '">' + t('Remove') + '</button></div>' : '') +
-      '</div>';
-  }).join('');
-  var ready = queue.some(function (it) { return it.state === 'checked' && !blocker(it); });
-  $('send-go').disabled = !!sending || !ready;
+function queueItem(it, i) {
+  var c = it.check, st, cls, why = blocker(it), info = '';
+  if (pendingCheck(it)) { st = t('Checking…'); cls = 'wait'; }
+  else if (it.state === 'sending') { st = t('Sending {0}%', Math.floor(100 * it.sent / it.file.size)); cls = 'send'; }
+  else if (it.state === 'sent') { st = t('Sent'); cls = 'ok'; }
+  else if (it.state === 'failed') { st = t('Failed'); cls = 'bad'; }
+  else if (why) { st = t('Cannot be used'); cls = 'bad'; }
+  else if (c && c.install) { st = t('Ready to install'); cls = 'ok'; }
+  else { st = t('Ready to send'); cls = 'ok'; }
+  if (c && c.title_id)
+    info = '<div class="meta">' + esc(c.title || c.title_id) + ' · ' + esc(t(c.kind)) + ' · ' + esc(c.title_id) +
+      (c.app_ver ? ' · v' + esc(c.app_ver) : '') + (c.system_ver ? ' · ' + esc(t('needs firmware {0}', c.system_ver)) : '') +
+      ' · ' + mb(it.file.size) + '</div>';
+  var notes = c && c.notes ? c.notes.map(function (n) { return '<div class="warn">' + esc(n) + '</div>'; }).join('') : '';
+  if (c && c.install) notes += '<div class="warn">' + esc(t('A homebrew app: it is sent to the console and installed with the system\'s installer, as by hand. The copy is deleted once it is installed.')) + '</div>';
+  var bad = it.state === 'failed' ? it.error : it.state === 'sent' ? '' : why;
+  return '<div class="item"><div class="top"><span class="file">' + esc(it.file.name) + '</span>' +
+    '<span class="st st-' + cls + '">' + st + '</span></div>' + info + notes +
+    (bad ? '<div class="bad">' + esc(bad) + '</div>' : '') +
+    (it.state === 'sending' ? '<progress max="' + it.file.size + '" value="' + it.sent + '"></progress>' : '') +
+    (it.state !== 'sent' ? '<div class="file-actions" style="margin-top:6px">' +
+      (it.state === 'failed' ? '<button type="button" class="primary" data-again="' + i + '">' + t('Send again') + '</button> ' : '') +
+      '<button type="button" data-rm="' + i + '">' + t('Remove') + '</button></div>' : '') +
+    '</div>';
+}
+function pendingCheck(it) { return it.state === 'new' || it.state === 'checking'; }
+function renderQueue(changed) {
+  var rows = $('queue');
+  if (changed) {
+    var i = queue.indexOf(changed);
+    if (i >= 0) rows.children[i].outerHTML = queueItem(changed, i);
+  } else rows.innerHTML = queue.map(queueItem).join('');
+  queueControls();
+}
+function queueControls() {
+  $('queue').classList.toggle('transferring', !!sending);
+  var ready = !sending && !queue.some(pendingCheck) &&
+    queue.some(function (it) { return it.state === 'checked' && !blocker(it); });
+  $('send-go').disabled = !ready;
   $('send-cancel').hidden = !sending;
 }
 /* api() for binary/plain bodies: the same one-time PIN re-authentication and retry. */
@@ -1145,42 +1162,104 @@ function postRaw(path, opt, pinRetried) {
     }, function () { return r; });
   });
 }
+/* A prefix is only a bandwidth hint. The console still parses the original bytes
+ * and independently checks the actual upload. Fall back to the old cap for odd layouts. */
+function checkPrefix(file) {
+  var limit = Math.min(file.size, 4194304);
+  if (limit <= 16384) return Promise.resolve(file.slice(0, limit));
+  return new Promise(function (resolve) {
+    var reader = new FileReader();
+    reader.onerror = reader.onabort = function () { resolve(file.slice(0, limit)); };
+    reader.onload = function () {
+      var v = new DataView(reader.result);
+      if (v.byteLength < 4096 || v.getUint32(0) !== 0x7f434e54) {
+        resolve(file.slice(0, 4096));
+        return;
+      }
+      var count = v.getUint32(16), table = v.getUint32(24), end = table + 32 * count;
+      if (count > 512 || end > v.byteLength) { resolve(file.slice(0, limit)); return; }
+      var need = Math.max(4096, end);
+      for (var p = table; p < end; p += 32) {
+        var id = v.getUint32(p);
+        if (id === 0x10 || id === 0x1000)
+          need = Math.max(need, v.getUint32(p + 16) + Math.ceil(v.getUint32(p + 20) / 16) * 16);
+      }
+      resolve(file.slice(0, Math.min(need, limit)));
+    };
+    reader.readAsArrayBuffer(file.slice(0, 16384));
+  });
+}
 function checkFile(it) {
   it.state = 'checking';
-  renderQueue();
-  var head = it.file.slice(0, Math.min(it.file.size, 4194304));
-  return postRaw('/api/check?size=' + it.file.size, {method: 'POST', body: head,
-      headers: {'Content-Type': 'application/octet-stream'}})
-    .then(function (r) { return r.json(); })
-    .then(function (j) { it.check = j; if (j.dests) fillDests(j.dests); it.state = 'checked'; })
-    .catch(function (e) { it.check = {ok: false, problem: t('could not be checked: {0}', e.message)}; it.state = 'checked'; })
-    .then(renderQueue);
+  checking++;
+  checkPrefix(it.file).then(function (head) {
+    if (queue.indexOf(it) < 0) return;
+    return postRaw('/api/check?size=' + it.file.size, {method: 'POST', body: head,
+        headers: {'Content-Type': 'application/octet-stream'}})
+      .then(function (r) {
+        if (!r.ok) throw new Error('HTTP ' + r.status);
+        return r.json();
+      });
+  }).catch(function (e) {
+    return {ok: false, problem: t('could not be checked: {0}', e.message)};
+  }).then(function (j) {
+    checking--;
+    if (queue.indexOf(it) >= 0) {
+      it.check = j || {ok: false};
+      it.state = 'checked';
+      if (it.check.dests && fillDests(it.check.dests)) renderQueue();
+      else renderQueue(it);
+    }
+    startChecks();
+  });
+}
+function startChecks() {
+  /* One request per panel worker. No unbounded FileReaders or pending bodies. */
+  for (var i = 0; checking < 2 && i < queue.length; i++)
+    if (queue[i].state === 'new') checkFile(queue[i]);
 }
 function addFiles(list) {
   for (var i = 0; i < list.length; i++) {
     var f = list[i], dup = queue.some(function (it) { return it.file.name === f.name && it.file.size === f.size && it.state !== 'sent'; });
-    if (!dup) { var it = {file: f, state: 'new', sent: 0}; queue.push(it); checkFile(it); }
+    if (!dup) queue.push({file: f, state: 'new', sent: 0});
   }
   renderQueue();
+  startChecks();
 }
 /* games first, then updates, then add-ons: an update never arrives before its game */
-var sendOrder = {game: 0, update: 1, 'add-on': 2};
-function sendNext() {
-  var it = null;
-  queue.forEach(function (q) {
-    if (q.state !== 'checked' || blocker(q)) return;
-    if (!it || (sendOrder[q.check.kind] || 0) < (sendOrder[it.check.kind] || 0)) it = q;
+var sendBatch = [], sendIndex = 0;
+function startBatch() {
+  if (sending || queue.some(pendingCheck)) return;
+  /* Freeze this selection. Files dropped during a long transfer need their own Send. */
+  var games = [], updates = [], addons = [];
+  queue.forEach(function (it) {
+    if (it.state !== 'checked' || blocker(it)) return;
+    var group = it.check.kind === 'add-on' ? addons : it.check.kind === 'update' ? updates : games;
+    group.push(it);
   });
-  if (!it) { sending = null; renderQueue(); load(); return; }
-  sendFile(it, false);
+  sendBatch = games.concat(updates, addons);
+  sendIndex = 0;
+  sendNext();
+}
+function sendNext() {
+  while (sendIndex < sendBatch.length) {
+    var it = sendBatch[sendIndex++];
+    if (!blocker(it)) { sendFile(it, false); return; }
+  }
+  sendBatch = [];
+  sending = null;
+  queueControls();
+  load();
 }
 function sendFile(it, pinRetried) {
   var x = new XMLHttpRequest();
   function cancelled() {
+    if (sending !== cancel) return;
+    sendBatch = [];
     it.state = 'failed';
     it.error = t('cancelled');
     sending = null;
-    renderQueue();
+    renderQueue(it);
   }
   function cancel() {
     if (x.readyState === 4) cancelled();
@@ -1193,11 +1272,24 @@ function sendFile(it, pinRetried) {
     (it.check.install ? '&install=1' : ''));
   x.setRequestHeader('X-Lodestar', '1');
   x.setRequestHeader('Content-Type', 'application/octet-stream');
-  x.upload.onprogress = function (e) { it.sent = e.loaded; renderQueue(); };
+  var progress, status, percent = 0;
+  x.upload.onprogress = function (e) {
+    if (sending !== cancel) return;
+    /* A destination change or reopening the dialog can have replaced the row. */
+    if (!progress || !progress.isConnected) {
+      progress = $('queue').querySelector('progress');
+      status = $('queue').querySelector('.st-send').firstChild;
+    }
+    it.sent = e.loaded;
+    progress.value = it.sent;
+    var next = Math.floor(100 * it.sent / it.file.size);
+    if (next !== percent) status.data = t('Sending {0}%', next);
+    percent = next;
+  };
   function markFailed(msg) {
     it.state = 'failed';
     it.error = msg;
-    renderQueue();
+    renderQueue(it);
     sendNext();
   }
   function failed(msg) {
@@ -1209,6 +1301,7 @@ function sendFile(it, pinRetried) {
     });
   }
   x.onload = function () {
+    if (sending !== cancel) return;
     var j = {};
     try { j = JSON.parse(x.responseText); } catch (e) { /* not JSON */ }
     if (x.status === 401 && j && j.error === 'pin_required') {
@@ -1220,12 +1313,12 @@ function sendFile(it, pinRetried) {
       });
       return;
     }
-    if (x.status === 200 && j && j.ok) { it.state = 'sent'; toast(j.message); renderQueue(); sendNext(); }
+    if (x.status === 200 && j && j.ok) { it.state = 'sent'; toast(j.message); renderQueue(it); sendNext(); }
     else failed((j && j.error) || ('HTTP ' + x.status));
   };
   x.onerror = function () { failed(t('the connection to the console was lost')); };
   x.onabort = cancelled;
-  renderQueue();
+  renderQueue(it);
   x.send(it.file);
 }
 if (window.File && window.Blob && window.FileReader && window.XMLHttpRequest) $('sendbtn').hidden = false;
@@ -1236,14 +1329,20 @@ $('files').onchange = function () { addFiles(this.files); this.value = ''; };
 $('drop').ondragover = function (e) { e.preventDefault(); this.className = 'drop over'; };
 $('drop').ondragleave = function () { this.className = 'drop'; };
 $('drop').ondrop = function (e) { e.preventDefault(); this.className = 'drop'; addFiles(e.dataTransfer.files); };
-$('dest').onchange = renderQueue;
+$('dest').onchange = function () { renderQueue(); };
 $('queue').onclick = function (e) {
   var b = e.target.closest('button[data-rm]'), a = e.target.closest('button[data-again]');
   if (b && !sending) { queue.splice(+b.getAttribute('data-rm'), 1); renderQueue(); }
   /* checked again: the console may have changed since (space, a game added) */
-  if (a && !sending) checkFile(queue[+a.getAttribute('data-again')]);
+  if (a && !sending) {
+    var it = queue[+a.getAttribute('data-again')];
+    it.state = 'new';
+    it.check = null;
+    renderQueue(it);
+    startChecks();
+  }
 };
-$('send-go').onclick = function () { if (!sending) sendNext(); };
+$('send-go').onclick = startBatch;
 $('send-cancel').onclick = function () { if (sending && confirm(t('Cancel the transfer in progress?'))) sending(); };
 $('send-close').onclick = function () { $('senddlg').close(); };
 window.addEventListener('beforeunload', function (e) { if (sending) { e.preventDefault(); e.returnValue = ''; } });

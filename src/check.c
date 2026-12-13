@@ -29,13 +29,7 @@ static void str_item(const sfo_t *sfo, const char *key, char *out, size_t n) {
     snprintf(out, n, "%s", it && !it->is_int ? it->sval : "");
 }
 
-int pkg_check(const char *path, uint32_t fw, pkg_check_t *out) {
-    memset(out, 0, sizeof(*out));
-    pkg_t *pkg = mem_alloc(sizeof(*pkg)); /* large, and the panel's uploads check from their own thread */
-    if (!pkg || pkg_open(pkg, path)) {
-        mem_free(pkg);
-        return -1;
-    }
+static int check_open_pkg(pkg_t *pkg, uint32_t fw, pkg_check_t *out) {
     snprintf(out->content_id, sizeof(out->content_id), "%s", pkg->content_id);
     snprintf(out->title_id, sizeof(out->title_id), "%s", pkg->title_id);
     out->pkg_size = pkg->pkg_size;
@@ -46,7 +40,6 @@ int pkg_check(const char *path, uint32_t fw, pkg_check_t *out) {
     int have_sfo = d && sfo && !sfo_parse(d, len, sfo);
     mem_free(d);
     pkg_close(pkg);
-    mem_free(pkg);
     if (!have_sfo) {
         mem_free(sfo);
         snprintf(out->problem, sizeof(out->problem), "%s",
@@ -95,4 +88,16 @@ int pkg_check(const char *path, uint32_t fw, pkg_check_t *out) {
                  need, have);
     }
     return 0;
+}
+
+int pkg_check(const char *path, uint32_t fw, pkg_check_t *out) {
+    pkg_t pkg;
+    memset(out, 0, sizeof(*out));
+    return pkg_open(&pkg, path) ? -1 : check_open_pkg(&pkg, fw, out);
+}
+
+int pkg_check_bytes(const void *data, size_t len, uint32_t fw, pkg_check_t *out) {
+    pkg_t pkg;
+    memset(out, 0, sizeof(*out));
+    return pkg_open_bytes(&pkg, data, len) ? -1 : check_open_pkg(&pkg, fw, out);
 }

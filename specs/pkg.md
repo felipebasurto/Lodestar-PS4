@@ -53,3 +53,23 @@ packages where both `0x430` and the CNT body bounds are zero remain rejected as 
 Check: test (external file format; real regression on BO1/BO2 `0x1c` unlockers).
 Tests: `test/unit.c` › `test_pkg_reader`, `test/catalog_test.c`.
 Source: hardware DLC header inspection (`CODBO2SEASONPASS`, `CODBO2CSMTICPACK`), 2026-11-29.
+
+### PKG-6: the same package bytes give the same check in memory and on disk
+Given the same prefix and firmware, the two checks must agree on recognition, kind,
+declared size, compatibility, installation eligibility, warnings and displayed metadata.
+The memory reader must not modify the caller's bytes. Validate ranges against the
+actual body length before allocating entry buffers, including padding to 16 bytes.
+An offset inside the declared package is insufficient if the data did not arrive.
+Check: test (file format and network boundary) in `test/unit.c` and differential
+fuzzing in `test/fuzz/fuzz_pkg.c`.
+Source: package transfer performance work, 2026-12-13.
+
+### PKG-7: package checks preserve the RSA-2048 arithmetic contract
+The package reader's modular exponentiation takes and returns 256-byte big-endian
+numbers. For a full-width odd RSA modulus the result must equal the input raised to
+the supplied exponent modulo that modulus, including leading zeroes, carries across
+word boundaries and inputs at or above the modulus. No key or decision cache may
+carry over between checks.
+Check: test (public arithmetic contract at the package boundary) in `test/unit.c`,
+with independent modular exponentiation vectors and the package fixtures.
+Source: package verification CPU measurements, 2026-12-13.
