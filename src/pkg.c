@@ -19,7 +19,19 @@ static int unwrap_key3(pkg_t *pkg);
 static uint32_t be32(const uint8_t *p) { return (uint32_t)p[0] << 24 | (uint32_t)p[1] << 16 | (uint32_t)p[2] << 8 | p[3]; }
 static uint64_t be64(const uint8_t *p) { return (uint64_t)be32(p) << 32 | be32(p + 4); }
 
+static int in_prefix(const pkg_t *pkg, uint64_t off, size_t len) {
+    return off <= pkg->prefix_len && len <= pkg->prefix_len - off;
+}
+
 static int read_at(pkg_t *pkg, void *buf, size_t len, uint64_t off) {
+    if (!len)
+        return 0;
+    if (pkg->prefix) {
+        if (!in_prefix(pkg, off, len))
+            return -1;
+        memcpy(buf, pkg->prefix + off, len);
+        return 0;
+    }
     uint8_t *p = buf;
     while (len) {
         ssize_t n = pread(pkg->fd, p, len, (off_t)off);
@@ -79,11 +91,7 @@ uint64_t pkg_declared_size(const uint8_t *header, size_t len) {
     return 0;
 }
 
-int pkg_open(pkg_t *pkg, const char *path) {
-    memset(pkg, 0, sizeof(*pkg));
-    pkg->fd = open(path, O_RDONLY);
-    if (pkg->fd < 0)
-        return -1;
+static int parse_pkg(pkg_t *pkg) {
     uint8_t header[0x1000];
     if (read_at(pkg, header, sizeof(header), 0) || be32(header) != 0x7f434e54)
         goto fail;
@@ -116,7 +124,7 @@ int pkg_open(pkg_t *pkg, const char *path) {
     pkg->pkg_size = pkg_declared_size(header, sizeof(header));
     memcpy(pkg->digest, header + 0xfe0, 32);
     uint32_t count = be32(header + 0x10), table = be32(header + 0x18);
-    if (count > PKG_MAX_ENTRIES)
+    if (count > PKG_MAX_ENTRIES || (count && pkg->prefix && !in_prefix(pkg, table, count * 32u)))
         goto fail;
     pkg->entries = count ? malloc(count * sizeof(*pkg->entries)) : NULL;
     if (count && !pkg->entries)
@@ -126,18 +134,27 @@ int pkg_open(pkg_t *pkg, const char *path) {
     pkg->nentries = (int)count;
     return 0;
 fail:
-    close(pkg->fd);
-    pkg->fd = -1;
-    free(pkg->entries);
-    pkg->entries = NULL;
-    pkg->nentries = 0;
+    pkg_close(pkg);
     return -1;
+}
+
+int pkg_open(pkg_t *pkg, const char *path) {
+    memset(pkg, 0, sizeof(*pkg));
+    pkg->fd = open(path, O_RDONLY);
+    return pkg->fd < 0 ? -1 : parse_pkg(pkg);
+}
+
+int pkg_open_bytes(pkg_t *pkg, const void *data, size_t len) {
+    *pkg = (pkg_t){.fd = -1, .prefix = data, .prefix_len = len};
+    return data ? parse_pkg(pkg) : -1;
 }
 
 void pkg_close(pkg_t *pkg) {
     if (pkg->fd >= 0)
         close(pkg->fd);
     pkg->fd = -1;
+    pkg->prefix = NULL;
+    pkg->prefix_len = 0;
     free(pkg->entries);
     pkg->entries = NULL;
     pkg->nentries = 0;
@@ -155,6 +172,8 @@ uint8_t *pkg_entry(pkg_t *pkg, uint32_t id, size_t *len) {
         if (size > PKG_MAX_ENTRY_SIZE)
             return NULL;
         size_t padded = ((size_t)size + 15u) & ~(size_t)15u;
+        if (padded && pkg->prefix && !in_prefix(pkg, offset, padded))
+            return NULL;
         uint8_t *buf = mem_alloc(padded + 1);
         if (!buf || read_at(pkg, buf, padded, offset)) {
             mem_free(buf);

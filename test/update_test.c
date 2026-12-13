@@ -20,6 +20,7 @@
 #include "crypto.h"
 #include "json.h"
 #include "update.h"
+#include "web.h"
 
 static int g_fails, g_checks;
 #define CHECK(c, ...)                                  \
@@ -79,7 +80,7 @@ enum { MODE_GOOD, MODE_BAD, MODE_CUT, MODE_SHORT };
 static int g_listen, g_port;
 static int g_mode;                              /* how /dl/lodestar-ps4.bin answers */
 static int g_no_sums;                           /* the release lists no SHA256SUMS */
-static char g_tag[32] = "v3.2.0";
+static char g_tag[32];
 static char g_bin_path[64] = "/dl/lodestar-ps4.bin"; /* where the release's bin asset points */
 static char g_target[512];                      /* the payload file, read during a transfer */
 static int g_saw_old, g_saw_new;
@@ -407,20 +408,27 @@ int main(void) {
           "a commit with no new file leaves the payload as it was");
 
     /* ---- the check (UPDATE-2) ---- */
-    scenario(MODE_GOOD, 0, "v3.2.0");
+    /* Keep both scenarios meaningful when the build version changes. */
+    char current_tag[32], newer_tag[32], expected_latest[64];
+    unsigned major = 0;
+    CHECK(sscanf(LODESTAR_VERSION, LODESTAR_PRODUCT " %u.", &major) == 1, "read the build's major version");
+    snprintf(current_tag, sizeof(current_tag), "v%s", &LODESTAR_VERSION[sizeof(LODESTAR_PRODUCT)]);
+    snprintf(newer_tag, sizeof(newer_tag), "v%u.0.0", major + 1);
+    snprintf(expected_latest, sizeof(expected_latest), "\"latest\":\"%s\"", newer_tag + 1);
+    scenario(MODE_GOOD, 0, newer_tag);
     CHECK(update_check_run(g_api, g_prefix, msg, sizeof(msg)) == 0, "a newer release is checked: %s", msg);
     check_state("available", "a newer release");
-    CHECK(status_has("\"latest\":\"3.2.0\"") && status_has("\"available\":true"), "the status names the release and offers its panel app");
-    scenario(MODE_GOOD, 0, "v3.1.1");
+    CHECK(status_has(expected_latest) && status_has("\"available\":true"), "the status names the release and offers its panel app");
+    scenario(MODE_GOOD, 0, current_tag);
     CHECK(update_check_run(g_api, g_prefix, msg, sizeof(msg)) == 0, "the same version is checked: %s", msg);
     check_state("current", "the same version");
-    scenario(MODE_GOOD, 1, "v3.2.0");
+    scenario(MODE_GOOD, 1, newer_tag);
     CHECK(update_check_run(g_api, g_prefix, msg, sizeof(msg)) < 0 && strstr(msg, "SHA256SUMS"),
           "a release without checksums is not offered: %s", msg);
     check_state("error", "a release without checksums");
 
     /* ---- the payload file (UPDATE-4, UPDATE-5) ---- */
-    scenario(MODE_GOOD, 0, "v3.2.0");
+    scenario(MODE_GOOD, 0, newer_tag);
     CHECK(update_check_run(g_api, g_prefix, msg, sizeof(msg)) == 0, "check before the good install");
     CHECK(update_bin_run(msg, sizeof(msg)) == 0, "the good file installs: %s", msg);
     CHECK(file_is(g_payload, g_good, sizeof(g_good)), "the payload is the new file");
@@ -428,34 +436,34 @@ int main(void) {
     CHECK(g_saw_old >= 1 && g_saw_new == 0, "the old file stayed in place during the download (old %d, new %d)", g_saw_old, g_saw_new);
     check_state("updated", "after the good install");
 
-    scenario(MODE_BAD, 0, "v3.2.0");
+    scenario(MODE_BAD, 0, newer_tag);
     CHECK(update_check_run(g_api, g_prefix, msg, sizeof(msg)) == 0, "check before a mismatch");
     CHECK(update_bin_run(msg, sizeof(msg)) < 0 && strstr(msg, "checksum"), "a checksum mismatch is refused: %s", msg);
     CHECK(file_is(g_payload, g_old, sizeof(g_old)), "a checksum mismatch keeps the old file");
     CHECK(!exists(g_part), "a checksum mismatch removes its .part");
     check_state("error", "after a checksum mismatch");
 
-    scenario(MODE_CUT, 0, "v3.2.0");
+    scenario(MODE_CUT, 0, newer_tag);
     CHECK(update_check_run(g_api, g_prefix, msg, sizeof(msg)) == 0, "check before a cut download");
     CHECK(update_bin_run(msg, sizeof(msg)) < 0, "an interrupted download is refused: %s", msg);
     CHECK(file_is(g_payload, g_old, sizeof(g_old)), "an interrupted download keeps the old file");
     CHECK(!exists(g_part), "an interrupted download removes its .part");
 
-    scenario(MODE_SHORT, 0, "v3.2.0");
+    scenario(MODE_SHORT, 0, newer_tag);
     CHECK(update_check_run(g_api, g_prefix, msg, sizeof(msg)) == 0, "check before a short file");
     CHECK(update_bin_run(msg, sizeof(msg)) < 0 && strstr(msg, "bytes"), "a short file is refused: %s", msg);
     CHECK(file_is(g_payload, g_old, sizeof(g_old)), "a short file keeps the old file");
     CHECK(!exists(g_part), "a short file removes its .part");
 
     /* the bin's address redirects: the redirect is followed, and its own body is not the file */
-    scenario(MODE_GOOD, 0, "v3.2.0");
+    scenario(MODE_GOOD, 0, newer_tag);
     snprintf(g_bin_path, sizeof(g_bin_path), "/redir/lodestar-ps4.bin");
     CHECK(update_check_run(g_api, g_prefix, msg, sizeof(msg)) == 0, "check before a redirect");
     CHECK(update_bin_run(msg, sizeof(msg)) == 0, "a redirected download installs: %s", msg);
     CHECK(file_is(g_payload, g_good, sizeof(g_good)), "the redirected download holds the file's bytes only");
 
     /* the release lists no line for the bin: nothing changes */
-    scenario(MODE_GOOD, 0, "v3.2.0");
+    scenario(MODE_GOOD, 0, newer_tag);
     CHECK(update_check_run(g_api, g_prefix, msg, sizeof(msg)) == 0, "check before a missing line");
     char saved_sums[512];
     int saved_len = g_sums_len;
@@ -467,7 +475,7 @@ int main(void) {
     g_sums_len = saved_len;
 
     /* ---- the panel app's pkg goes to the installer, once (UPDATE-6) ---- */
-    scenario(MODE_GOOD, 0, "v3.2.0");
+    scenario(MODE_GOOD, 0, newer_tag);
     CHECK(update_check_run(g_api, g_prefix, msg, sizeof(msg)) == 0, "check before the pkg");
     char pkg_file[700];
     snprintf(pkg_file, sizeof(pkg_file), "%s/lodestar-panel.pkg", g_install);

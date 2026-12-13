@@ -64,8 +64,8 @@ answered `503`, never allowed to consume unbounded memory. If no worker can be c
 completely before dispatching the request; the owner never waits on the socket. If the body
 arrives short the route still produces the historical "did not arrive whole" answer without
 calling the application check; if the body quota cannot be reserved the request is answered
-`503`. Validation writes to a per-request temporary name, never the historical shared
-`check.part`, and reads configuration through a snapshot. In-place game presence comes from
+`503`. Validation borrows only the complete request's bytes until dispatch returns (PKG-6).
+It creates no temporary file and reads configuration through a snapshot. In-place game presence comes from
 an immutable catalog epoch snapshot published only when a catalog epoch is complete; a
 worker never takes the catalog lock that a scan may hold while pumping events.
 
@@ -221,3 +221,13 @@ quoted ETag, and valid JSON Unicode surrogate pairs decode to their single UTF-8
 surrogates remain replacement characters.
 Check: test (network parser boundary and large input space). Test: `test/links_test.c`.
 Source: outbound HTTP/links audit 2026-11-29.
+
+### WEBAPI-13: package checks keep the original wire contract and avoid disk staging
+The body of `POST /api/check?size=N` is a contiguous prefix. N is the size of the whole
+file. Checks from older clients (up to the existing 16 MiB limit) remain valid. The
+worker owns the bytes throughout validation, including failures. No prefix, parsed
+package or pointer into it survives the request. Actual uploads still validate the
+bytes received and the completed file independently (P4N-10).
+Check: test for framing, authorization and concurrent body ownership (`test/http_test.c`)
+and package decisions (PKG-6). Read for the absence of filesystem staging and worker lifetime.
+Source: package transfer performance work, 2026-12-13.

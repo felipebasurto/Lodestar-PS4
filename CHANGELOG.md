@@ -2,6 +2,26 @@
 
 Lodestar (PS4Mount PS4 before 2.0.0) began as a PS4-only port of [PS4Mount](https://github.com/gasb07/ps4mount) by gasb07 (PS5); its versions start again at 0.1.0. The history of the original is in its project and in this repository's git history.
 
+## 3.2.0
+
+- **Update from the web panel.** After installing 3.2.0, use **Settings → Check for updates** for future releases. Lodestar checks GitHub when you ask, verifies the download against `SHA256SUMS` and keeps the current payload if verification fails. Reload the payload or restart the console to use an update. Installing the panel app requires a separate confirmation.
+- **Faster package checks and library scans.** The panel sends only the initial bytes needed to check common packages. Lodestar reads them in memory, avoiding a temporary file. The full upload still sends the entire package.
+- **Smoother large transfers.** The panel checks two files at a time and updates only the active progress bar. Files added during a transfer wait until you press **Send** again.
+- Lodestar shows a startup notification earlier and logs failures when the panel cannot start or the console rejects a notification.
+- Both web panels now warn when itemzflow is installed. Avoid running its game scan or database repair on Lodestar folders.
+
+Upgrading from 3.1.0 or 3.1.1? Download [lodestar-ps4.bin](https://github.com/felipebasurto/Lodestar-PS4/releases/download/v3.2.0/lodestar-ps4.bin) and reload it as usual. For 3.0.0 or earlier, follow the [migration steps](https://github.com/felipebasurto/Lodestar-PS4/releases/tag/v3.1.0) first. [Benchmarks](https://github.com/felipebasurto/Lodestar-PS4/blob/v3.2.0/docs/package-performance.md) cover host tests. PS4 hardware validation is pending.
+
+**Español**
+
+- **Actualiza desde el panel web.** Tras instalar la 3.2.0, usa **Ajustes → Buscar actualizaciones** para futuras versiones. Lodestar consulta GitHub cuando se lo pides, comprueba la descarga con `SHA256SUMS` y conserva el payload actual si falla la verificación. Vuelve a cargar el payload o reinicia la consola para usar la actualización. La instalación de la app del panel se confirma por separado.
+- **Comprobaciones y escaneos más rápidos.** Para comprobar los paquetes habituales, el panel envía solo los primeros bytes necesarios. Lodestar los lee en memoria y evita escribir un archivo temporal. El envío del paquete completo sigue transfiriendo todo el archivo.
+- **Transferencias más fluidas con muchos archivos.** El panel comprueba dos archivos a la vez y solo actualiza la barra de progreso activa. Los archivos que añadas durante la transferencia esperan hasta que vuelvas a pulsar **Enviar**.
+- Lodestar muestra el aviso de arranque más pronto y registra los fallos si el panel no puede iniciarse o la consola rechaza una notificación.
+- Ambos paneles web avisan si detectan itemzflow. Evita usar su escaneo de juegos o su reparación de la base de datos en las carpetas de Lodestar.
+
+¿Vienes de la 3.1.0 o la 3.1.1? Descarga [lodestar-ps4.bin](https://github.com/felipebasurto/Lodestar-PS4/releases/download/v3.2.0/lodestar-ps4.bin) y vuelve a cargarlo como de costumbre. Si usas la 3.0.0 o anterior, sigue antes los [pasos de migración](https://github.com/felipebasurto/Lodestar-PS4/releases/tag/v3.1.0). Las [mediciones de rendimiento](https://github.com/felipebasurto/Lodestar-PS4/blob/v3.2.0/docs/package-performance.md) se hicieron en un ordenador. Queda pendiente la validación en PS4.
+
 ## 3.1.1
 
 - The optional panel PIN protects writes from the web panel and browser extension. Enable it in Settings and read the six digits on the PS4. The web panel keeps a session for the current payload run. If that session expires, the panel asks again and retries the write once.

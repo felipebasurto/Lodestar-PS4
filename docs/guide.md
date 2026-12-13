@@ -2,7 +2,7 @@
 
 [Español](guia.md) · [Back to the README](../README.md)
 
-This guide describes **[Lodestar 3.1.1](https://github.com/felipebasurto/Lodestar-PS4/releases/tag/v3.1.1)**.
+This guide describes **[Lodestar 3.2.0](https://github.com/felipebasurto/Lodestar-PS4/releases/tag/v3.2.0)**.
 
 - [The pieces](#the-pieces)
 - [First time, step by step](#first-time-step-by-step)

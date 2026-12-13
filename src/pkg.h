@@ -62,6 +62,8 @@ typedef struct {
 
 typedef struct {
     int fd;
+    const uint8_t *prefix; /* borrowed until pkg_close, NULL for an open file */
+    size_t prefix_len;
     uint8_t content_type;
     char content_id[37];
     char title_id[10];
@@ -93,6 +95,7 @@ uint64_t pkg_declared_size(const uint8_t *header, size_t len);
 
 /* Opens and parses a PS4 pkg. Returns 0 on success. */
 int pkg_open(pkg_t *pkg, const char *path);
+int pkg_open_bytes(pkg_t *pkg, const void *data, size_t len);
 void pkg_close(pkg_t *pkg);
 /* 1 when the pkg's entry key can be unwrapped (the attempt is cached). */
 int pkg_has_entry_key(pkg_t *pkg);

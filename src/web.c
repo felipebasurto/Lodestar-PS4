@@ -400,7 +400,7 @@ static const agent_endpoint_t k_agent_endpoints[] = {
     {"POST", "/api/pin", "validate the optional panel PIN and start a browser session", 0},
     {"GET", "/api/log", "tail of the Lodestar log with metadata", 0},
     {"GET", "/api/uploads", "state of the pkg upload", 0},
-    {"POST", "/api/check", "validate the first bytes of a pkg using a temporary file", 0},
+    {"POST", "/api/check", "validate the first bytes of a pkg in memory", 0},
     {"POST", "/api/upload", "receive a pkg onto a destination drive", 1},
     {"GET", "/api/dests", "destination drives and free space", 0},
     {"GET", "/api/storage", "console storage used by managed content", 0},

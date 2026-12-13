@@ -7928,19 +7928,11 @@ static void check_problem(const pkg_check_t *c, uint64_t size, char *problem, si
                  c->title_id);
 }
 
-static unsigned g_check_tmp_seq;
-
 void app_check(const void *data, size_t len, uint64_t size, buf_t *out) {
-    char tmp[PATH_MAX];
-    unsigned seq = __atomic_add_fetch(&g_check_tmp_seq, 1, __ATOMIC_RELAXED);
-    snprintf(tmp, sizeof(tmp), STATE_DIR "/check.%08x.part", seq);
     pkg_check_t c;
     config_t cfg;
     cfg_snapshot(&cfg);
-    mkdirs(STATE_DIR, 0777);
-    int rc = write_file(tmp, data, len, 0666) ? -1 : pkg_check(tmp, g_fw, &c);
-    unlink(tmp);
-    if (rc) {
+    if (pkg_check_bytes(data, len, g_fw, &c)) {
         buf_printf(out, "{\"ok\":false,\"problem\":\"%s\"}", TR("not a PS4 pkg", "no es un pkg de PS4"));
         return;
     }
@@ -7991,8 +7983,7 @@ void app_check(const void *data, size_t len, uint64_t size, buf_t *out) {
     buf_printf(out, "}");
 }
 
-/* Leftovers of a load that stopped mid-check. Names are unique per request now; all of
- * them are PS4Mount-owned bounded copies of bytes already sent by the panel client. */
+/* Older versions staged checks on disk. Keep collecting their interrupted copies. */
 static void check_temp_cleanup(void) {
     unlink(STATE_DIR "/check.part"); /* the fixed name older versions used */
     DIR *d = opendir(STATE_DIR);
