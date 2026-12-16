@@ -1,4 +1,4 @@
-# Notes for AI assistants working on PS4Mount PS4
+# Lodestar for PS4
 
 Read `AI-WORKFLOW.md` first: its section 2 (rules that are not negotiable) and section 6 (how to make a
 change) apply to every change. This file adds how tests, specs and logs fit together.
@@ -40,7 +40,11 @@ without it a change to `main.c` is only compiled by CI. It does not run the payl
 
 - Every `printf("[tag] ...")` of the payload goes to `/data/lodestar/log.txt` with a time (`src/logts.c`),
   capped near 2 MiB with the one before it in `log.txt.old`.
-- Anything PS4Mount deletes on the console's drive writes a `[clean]` line saying what and why.
+- Anything Lodestar deletes on the console's drive writes a `[clean]` line saying what and why.
 - `python3 tools/logcheck.py log.txt` explains a copy of the log in plain words (Spanish by default,
   `--lang en`). A new failure that gets understood becomes a signature there, with a fixture in
   `test/data/logs/` and its expected report (`UPDATE=1 bash test/logcheck_test.sh`, then review the diff).
+
+## Verification
+
+Check the native PS4 screen and the web panel separately when a shared operation changes. Exercise empty storage, a populated external drive and removal during refresh. Record the exact build used for hardware results.
