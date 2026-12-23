@@ -74,7 +74,8 @@ Para instalar un DLC hace falta saber qué usuario hay en la consola. Si Lodesta
 ## Requisitos
 
 - Una PS4 con jailbreak y **GoldHEN** (con su BinLoader activado, el puerto 9090).
-- Una forma de cargar payloads: **Payloader/Launchpad** de GoldHEN (recomendado), Payload Guest, o **Ajustes → Arrancar con la consola** en el panel.
+- Una forma de cargar payloads: **Payloader/Launchpad** de GoldHEN (recomendado), Payload Guest, o **Ajustes → Arrancar con la consola** en el panel. Lodestar es un payload `.bin`, **no un plugin de GoldHEN**: no lo pongas en la carpeta de plugins.
+- Firmware: se ha probado en **13.52** y **14.00**. No está limitado a esos dos, pero en los demás, incluido **9.00**, no se ha comprobado en una consola.
 - Paquetes `.pkg` de PS4 compatibles que tengas derecho a usar, como aplicaciones homebrew.
 - Para jugar desde USB: un disco formateado en **exFAT**. Mejor un **SSD**: con un disco duro mecánico algunos juegos cargan lento (ver [Rendimiento](#rendimiento-disco-duro-mecánico-o-ssd)).
 
@@ -201,6 +202,15 @@ Lodestar no puede cambiar dónde están los archivos en el disco. Qué puedes ha
 
 ## Problemas frecuentes
 
+### No sale ninguna notificación al cargar
+
+Al cargar Lodestar debe salir `Lodestar <versión> arrancando…`. Si no sale nada, puede que el payload se haya cerrado antes de poder escribir su log. Para buscar el motivo:
+
+1. Activa el **servidor klog** de GoldHEN (puerto 3232).
+2. En el PC, ejecuta `nc <IP de la PS4> 3232 > klog.txt`.
+3. Vuelve a cargar Lodestar, espera unos segundos y para la captura.
+4. Abre una [issue](https://github.com/felipebasurto/Lodestar-PS4/issues) con el firmware, la versión de GoldHEN, cómo lo has cargado y las líneas de `klog.txt` de ese momento (revisa que no lleven datos personales).
+
 ### El panel no abre
 
 Comprueba que la notificación de arranque apareció y que estás usando la IP de la consola con el puerto `8780`. Aunque actives el PIN opcional, sigue siendo HTTP sin cifrar en la red local: úsalo solo en una red local de confianza.
@@ -299,7 +309,8 @@ Installing an add-on needs to know which user is signed in. When Lodestar says a
 ## Requirements
 
 - A jailbroken PS4 with **GoldHEN** (BinLoader enabled, port 9090).
-- A way to load payloads: GoldHEN **Payloader/Launchpad** (recommended), Payload Guest, or the panel's **Start with the console** setting.
+- A way to load payloads: GoldHEN **Payloader/Launchpad** (recommended), Payload Guest, or the panel's **Start with the console** setting. Lodestar is a `.bin` payload, **not a GoldHEN plugin**: do not put it in the plugins folder.
+- Firmware: it has been tested on **13.52** and **14.00**. It is not limited to those two, but no other version, **9.00** included, has been checked on a console.
 - Compatible PS4 `.pkg` files you are authorized to use, such as homebrew applications.
 - For USB play: an **exFAT** formatted drive. An **SSD** is best: with a spinning hard drive some games load slowly (see [Performance](#performance-hard-drive-or-ssd)).
 
@@ -421,6 +432,15 @@ Lodestar cannot change where files sit on the disk. What you can do:
 3. To see where a game's files are on your drive, connect it to a Mac or Linux machine, unmount it and run `sudo python3 tools/exfatmap.py /dev/rdiskN <pkg path>...` (read only).
 
 ## Frequent problems
+
+### No notification appears when you load it
+
+Loading Lodestar should show `Lodestar <version> starting…`. If nothing appears, the payload may have stopped before it could write its log. To find the reason:
+
+1. Turn on GoldHEN's **klog server** (port 3232).
+2. On your PC, run `nc <PS4 IP> 3232 > klog.txt`.
+3. Load Lodestar again, wait a few seconds and stop the capture.
+4. Open an [issue](https://github.com/felipebasurto/Lodestar-PS4/issues) with the firmware, the GoldHEN version, how you loaded it and the `klog.txt` lines from that moment (check that they carry nothing personal).
 
 ### The panel does not open
 

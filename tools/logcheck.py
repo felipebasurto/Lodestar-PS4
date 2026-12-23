@@ -5,9 +5,9 @@
     python3 tools/logcheck.py log.txt                      (Spanish)
     python3 tools/logcheck.py log.txt.old log.txt          (both files in order)
     python3 tools/logcheck.py --lang en log.txt
-    curl -s http://<console-ip>:8770/api/log | python3 tools/logcheck.py -
+    curl -s http://<console-ip>:8780/api/log | jq -r .log | python3 tools/logcheck.py -
 
-Get log.txt from the console over FTP (/data/ps4mount/log.txt, port 2121) or from the
+Get log.txt from the console over FTP (/data/lodestar/log.txt, port 2121) or from the
 panel (/api/log). It only reads: it changes nothing, and it never sends the log anywhere.
 Every line of the log is "date time [tag] text"; the signatures below come from the
 meanings in AI-WORKFLOW.md (sections 4 and 5).
