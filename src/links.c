@@ -24,6 +24,9 @@
 #include <stdint.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#ifdef __ORBIS__
+#include <sys/syscall.h>
+#endif
 #include <time.h>
 #include <unistd.h>
 
@@ -201,6 +204,45 @@ static void json_esc(buf_t *b, const char *s) {
     }
     buf_put(b, "\"", 1);
 }
+
+#ifdef __ORBIS__
+/* Of the three libkernels, only libkernel_sys exports these five. In a process with another one,
+ * the SDK's loader stops before main(). They make FreeBSD 9's system calls here instead, whose
+ * struct stat is the SDK's. */
+static int syscall_result(long r) { /* __syscall returns -errno */
+    if (r >= 0)
+        return (int)r;
+    errno = (int)-r;
+    return -1;
+}
+
+int openat(int dir, const char *path, int flags, ...) {
+    int mode = 0;
+    if (flags & O_CREAT) {
+        va_list ap;
+        va_start(ap, flags);
+        mode = va_arg(ap, int);
+        va_end(ap);
+    }
+    return syscall_result(__syscall(SYS_openat, (long)dir, path, (long)flags, (long)mode));
+}
+
+int fstatat(int dir, const char *path, struct stat *st, int flags) {
+    return syscall_result(__syscall(SYS_fstatat, (long)dir, path, st, (long)flags));
+}
+
+int mkdirat(int dir, const char *path, mode_t mode) {
+    return syscall_result(__syscall(SYS_mkdirat, (long)dir, path, (long)mode));
+}
+
+int renameat(int from_dir, const char *from, int to_dir, const char *to) {
+    return syscall_result(__syscall(SYS_renameat, (long)from_dir, from, (long)to_dir, to));
+}
+
+int unlinkat(int dir, const char *path, int flags) {
+    return syscall_result(__syscall(SYS_unlinkat, (long)dir, path, (long)flags));
+}
+#endif
 
 static const char *work_name(const char *path) {
     const char *slash = strrchr(path, '/');

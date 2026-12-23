@@ -48,9 +48,10 @@ n=0
 for f in src/*.c; do
     n=$((n + 1))
     # -Werror: a warning on the console build is a mistake here too. The flags are
-    # build.sh's, with the target and headers of a FreeBSD 9.3 console.
+    # build.sh's, with the target and headers of a FreeBSD 9.3 console, and __ORBIS__ so
+    # the console-only code is compiled too.
     if ! "$CLANG" -fsyntax-only -std=gnu11 -Wall -Wextra -Werror \
-        -target x86_64-unknown-freebsd9.3 -nostdinc \
+        -target x86_64-unknown-freebsd9.3 -D__ORBIS__ -nostdinc \
         -isystem "$SDK/include/freebsd-9.3" -isystem "$SDK/include" \
         -Isrc -I"$B/gen" -Ithird_party/sqlite -Ithird_party/bearssl/inc -Ithird_party/libarchive "$f"; then
         echo "sdkcheck: FAILED $f"

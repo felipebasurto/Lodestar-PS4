@@ -397,6 +397,14 @@ boundary `test/sdkcheck.sh`.
 Source: boot/registration hazard review (`hazards/boot-registration`), 2026-11-27 (renumbered from
 `P4N-32` to avoid colliding with the PS4Mount coexistence guard).
 
+### P4N-34: the payload imports only what every libkernel exports
+The SDK's loader resolves imports before `main()` against whichever of `libkernel`, `libkernel_web` or
+`libkernel_sys` the host process has, and one missing symbol ends the load with no log. `openat`,
+`fstatat`, `mkdirat`, `renameat` and `unlinkat` are exported only by `libkernel_sys`, so `src/links.c`
+makes those system calls itself. `build.sh` links against `libkernel_web`.
+Check: read; `build.sh` fails to link if one of the five is imported again.
+Source: `idc/ps4libdoc` 9.00 export tables, issue #50 audit, 2026-12-23.
+
 ## Toshiba reference profile (not a compatibility requirement)
 
 The user's library disk observed on 2026-11-25: external USB 3.0 enclosure, 1.0 TB, exFAT, volume `TOSHIBA`,

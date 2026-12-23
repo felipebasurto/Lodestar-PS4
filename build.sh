@@ -86,10 +86,12 @@ if [ ! -f "$LA/libarchive.a" ]; then
     par "$NPROC" "${cmds[@]}"
     $B/orbis-ar rcs "$LA/libarchive.a" "$LA"/*.o
 fi
+# libkernel_web, not libkernel_sys, on purpose: an import that only libkernel_sys exports fails
+# to link here instead of stopping the payload before main() on a console (P4N-34).
 $B/orbis-clang -O2 -Wall -Wextra -Ibuild -Ithird_party/sqlite -Ithird_party/bearssl/inc -Ithird_party/libarchive -o build/lodestar-ps4.elf \
     src/main.c src/fw.c src/logts.c src/klogdup.c src/web.c src/pinauth.c src/pkg.c src/build.c src/check.c src/upload.c src/install.c src/lang.c src/mem.c src/db.c src/dbguard.c src/coexist.c src/itemzflow.c src/durable.c src/inventory.c src/origin.c src/autorun.c src/crypto.c \
     src/badpatch.c src/bgftscan.c src/catalog.c src/catsnap.c src/shortpath.c src/titlecache.c src/https.c src/json.c src/links.c src/rar5dec.c src/la_alloc.c src/update.c "$SQ" "$BR/libbearssl.a" "$LA/libarchive.a" \
-    -lSceUserService -lSceAppInstUtil -lSceSystemService -lkernel_sys
+    -lSceUserService -lSceAppInstUtil -lSceSystemService -lkernel_web
 # The .bin (what Payload Guest lists) is raw code that loads the ELF appended to it:
 # older BinLoaders (GoldHEN 2.4b18) jump to the first byte and crash on an ELF header.
 $B/orbis-clang -c -Os -fPIC -ffreestanding -fno-builtin -fno-jump-tables -fno-stack-protector \
